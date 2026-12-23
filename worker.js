@@ -115,6 +115,7 @@ export async function runJob({id,DATA,getJobs,saveJobs,controller}){
   const clubName=cleanName(start.searchParams.get("q")||start.searchParams.get("keyword")||start.searchParams.get("wd")||initial.title||"CLUBE");
   const clubFolder=path.join(folder,clubName);await fs.mkdir(clubFolder,{recursive:true});
   await update(j=>{j.status="mapping";j.progress=0;j.pagesVisited=0;j.linksDiscovered=0;j.albumsFound=0;j.imagesFound=0;j.imagesDownloaded=0;j.errors=[];j.zips=[];j.currentPage=start.href;});
+  const searchMode = start.pathname === "/search/album";
   const queue=[{url:start.href,depth:0}],albumQueue=[],seen=new Set(),albums=new Map(),candidateIds=new Set(),maxPages=Math.max(1,Number(process.env.MAX_PAGES||500)),maxAlbums=Math.max(1,Number(process.env.MAX_ALBUMS||5000));
   let pages=0,linksCount=0,albumLinks=0;
   while((queue.length||albumQueue.length)&&pages<maxPages&&albums.size<maxAlbums){
@@ -130,16 +131,23 @@ export async function runJob({id,DATA,getJobs,saveJobs,controller}){
       albums.set(key,{url:key,id,title,images:[...new Set([...(prev?.images||[]),...imgs])]});
     }
     const links=internalLinks($,item.url,host);linksCount+=links.length;
-    if(new URL(item.url).pathname==="/search/album"){
+    const currentPath = new URL(item.url).pathname;
+    const isSearchPage = currentPath === "/search/album";
+    // A keyword search is already the exact scope requested by the user:
+    // follow only its own pagination and album cards. Never recurse into the
+    // store's category tree or related albums found inside product pages.
+    if(isSearchPage){
       for(const pageUrl of searchPageLinks($,item.url,host)) if(!seen.has(pageUrl)&&!queue.some(q=>q.url===pageUrl)) queue.push({url:pageUrl,depth:item.depth+1});
     }
-    for(const link of links){
-      if(seen.has(link))continue;
-      const lp=new URL(link).pathname,productId=albumId(link);
-      if(productId){
-        if(!candidateIds.has(productId)){candidateIds.add(productId);albumLinks++;albumQueue.push({url:link,depth:item.depth+1});}
-      } else if(/\/categories\/\d+/i.test(lp)||/\/categories\/?$/i.test(lp)||/\/albums\/?$/i.test(lp)){
-        if(!seen.has(link)&&!queue.some(q=>q.url===link))queue.push({url:link,depth:item.depth+1});
+    if(!searchMode || isSearchPage){
+      for(const link of links){
+        if(seen.has(link))continue;
+        const productId=albumId(link);
+        if(productId){
+          if(!candidateIds.has(productId)){candidateIds.add(productId);albumLinks++;albumQueue.push({url:link,depth:item.depth+1});}
+        } else if(!searchMode && (/\/categories\/\d+/i.test(new URL(link).pathname)||/\/categories\/?$/i.test(new URL(link).pathname)||/\/albums\/?$/i.test(new URL(link).pathname))){
+          if(!seen.has(link)&&!queue.some(q=>q.url===link))queue.push({url:link,depth:item.depth+1});
+        }
       }
     }
     const imageCount=[...albums.values()].reduce((n,a)=>n+a.images.length,0);
