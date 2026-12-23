@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { collectSearchProducts } from "./worker.js";
-import { getMappings, saveMappings, getSyncState, saveSyncState, getRootFolderId, findOrCreateFolder, uploadImage } from "./drive.js";
+import { getMappings, saveMappings, getSyncState, saveSyncState, findOrCreateFolder, uploadImage } from "./drive.js";
 
 const running = new Set();
 const hash = value => crypto.createHash("sha256").update(value).digest("hex");
@@ -19,9 +19,8 @@ export async function syncMapping(mappingId, reason = "manual") {
     mapping.lastError = null;
     await saveMappings(mappings);
 
-    const rootId = await getRootFolderId();
-    const clubFolderId = mapping.driveFolderId || await findOrCreateFolder(mapping.folderName, rootId);
-    mapping.driveFolderId = clubFolderId;
+    if (!mapping.driveFolderId) throw new Error("Esta sincronização ainda não tem uma pasta do Google Drive selecionada. Remova e cadastre novamente escolhendo a pasta.");
+    const clubFolderId = mapping.driveFolderId;
     mappings = await getMappings();
     const current = mappings.find(x => x.id === mappingId);
     Object.assign(current, { driveFolderId: clubFolderId, status: "syncing" });
