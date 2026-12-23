@@ -41,29 +41,55 @@ export async function syncMapping(mappingId, reason = "manual") {
       let saved = mappingState.products[key];
       if (!saved) {
         sequence++;
-        const folderName = String(sequence).padStart(3, "0") + " - " + product.title;
-        const folderId = await findOrCreateFolder(folderName, clubFolderId);
-        saved = mappingState.products[key] = { folderId, title: product.title, imageHashes: [] };
+        saved = mappingState.products[key] = {
+          sequence,
+          title: product.title,
+          imageHashes: [],
+          rootFolderId: clubFolderId
+        };
         newProducts++;
       }
+      // All photos go directly into the one selected Drive folder. If this
+      // product was previously stored in its own subfolder, re-upload its
+      // images to the root folder; never delete the old files.
+      if (saved.rootFolderId !== clubFolderId) {
+        saved.imageHashes = [];
+        saved.rootFolderId = clubFolderId;
+      }
+      if (!saved.sequence) saved.sequence = ++sequence;
+      saved.title = product.title;
       const known = new Set(saved.imageHashes || []);
-      let imageIndex = 0;
-      for (const imageUrl of product.images) {
-        imageIndex++;
+      for (let index = 0; index < product.images.length; index++) {
+        const imageUrl = product.images[index];
         const digest = hash(imageUrl);
         if (known.has(digest)) { skippedImages++; continue; }
-        const response = await fetch(imageUrl, { headers: { "user-agent": "Mozilla/5.0 Chrome/131", referer: product.url, accept: "image/avif,image/webp,image/*,*/*;q=0.8" }, signal: AbortSignal.timeout(30000) });
+        const response = await fetch(imageUrl, {
+          headers: {
+            "user-agent": "Mozilla/5.0 Chrome/131",
+            referer: product.url,
+            accept: "image/avif,image/webp,image/*,*/*;q=0.8"
+          },
+          signal: AbortSignal.timeout(30000)
+        });
         if (!response.ok) throw new Error("Não foi possível baixar uma imagem do álbum " + product.id + " (HTTP " + response.status + ").");
         const mime = response.headers.get("content-type") || "image/jpeg";
         if (!mime.startsWith("image/")) throw new Error("O Yupoo retornou um arquivo que não é imagem para o álbum " + product.id + ".");
         const bytes = Buffer.from(await response.arrayBuffer());
         if (bytes.length < 100) throw new Error("Imagem vazia recebida do álbum " + product.id + ".");
-        const ext = (new URL(imageUrl).pathname.match(/\.(jpe?g|png|webp|gif|avif|bmp)$/i) || [])[0] || ".jpg";
-        await uploadImage(saved.folderId, String(imageIndex).padStart(3, "0") + "-" + digest.slice(0, 8) + ext, bytes, mime);
+        const ext = (new URL(imageUrl).pathname.match(/\\.(jpe?g|png|webp|gif|avif|bmp)$/i) || [])[0] || ".jpg";
+        const productNumber = String(saved.sequence).padStart(3, "0");
+        const imageNumber = String(index + 1).padStart(3, "0");
+        const safeTitle = String(product.title).replace(/[<>:"/\\|?*\\x00-\\x1F]/g, " ").replace(/\\s+/g, " ").trim().slice(0, 70) || "Produto";
+        const filename = productNumber + " - " + safeTitle + " - " + imageNumber + " - " + digest.slice(0, 8) + ext;
+        await uploadImage(clubFolderId, filename, bytes, mime);
         saved.imageHashes.push(digest);
         known.add(digest);
         newImages++;
         state[mappingId] = mappingState;
+        await saveSyncState(state);
+      }
+    }
+    state[mappingId] = mappingState;
         await saveSyncState(state);
       }
       saved.title = product.title;
