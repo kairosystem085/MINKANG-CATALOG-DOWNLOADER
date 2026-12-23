@@ -69,8 +69,8 @@ export async function syncMapping(mappingId, reason = "manual") {
       processedProducts++;
       for (let index = 0; index < product.images.length; index++) {
         const imageUrl = product.images[index];
-        const digest = hash(imageUrl);
-        if (known.has(digest)) {
+        const urlDigest = hash(imageUrl);
+        if (known.has(urlDigest)) {
           skippedImages++;
           uploadedImages++;
           const all = await getMappings();
@@ -95,13 +95,32 @@ export async function syncMapping(mappingId, reason = "manual") {
         const bytes = Buffer.from(await response.arrayBuffer());
         if (bytes.length < 100) throw new Error("Imagem vazia recebida do álbum " + product.id + ".");
         const ext = (new URL(imageUrl).pathname.match(/\.(jpe?g|png|webp|gif|avif|bmp)$/i) || [])[0] || ".jpg";
+        // Compare actual bytes: Yupoo can expose one photograph through
+        // different CDN URLs and resolution variants.
+        const contentDigest = hash(bytes);
+        if (known.has(contentDigest)) {
+          saved.imageHashes.push(urlDigest, contentDigest);
+          known.add(urlDigest);
+          skippedImages++;
+          uploadedImages++;
+          state[mappingId] = mappingState;
+          await saveSyncState(state);
+          const all = await getMappings();
+          const activeItem = all.find(x => x.id === mappingId);
+          if (activeItem) {
+            activeItem.progress = { phase:"upload", pages:products.length, productsFound:products.length, productsChecked:processedProducts, imagesFound:totalImages, imagesUploaded:uploadedImages, percent:totalImages ? Math.min(99,50+Math.round((uploadedImages/totalImages)*49)) : 99 };
+            await saveMappings(all);
+          }
+          continue;
+        }
         const productNumber = String(saved.sequence).padStart(3, "0");
         const imageNumber = String(index + 1).padStart(3, "0");
-        const safeTitle = String(product.title).replace(/[<>:"/\\|?*\x00-\x1F]/g, " ").replace(/\s+/g, " ").trim().slice(0, 70) || "Produto";
-        const filename = productNumber + " - " + safeTitle + " - " + imageNumber + " - " + digest.slice(0, 8) + ext;
+        const safeTitle = String(product.title).replace(/[<>:"/\\|?*\\x00-\\x1F]/g, " ").replace(/\\s+/g, " ").trim().slice(0, 70) || "Produto";
+        const filename = productNumber + " - " + safeTitle + " - " + imageNumber + " - " + contentDigest.slice(0, 8) + ext;
         await uploadImage(clubFolderId, filename, bytes, mime);
-        saved.imageHashes.push(digest);
-        known.add(digest);
+        saved.imageHashes.push(urlDigest, contentDigest);
+        known.add(urlDigest);
+        known.add(contentDigest);
         newImages++;
         uploadedImages++;
         state[mappingId] = mappingState;
