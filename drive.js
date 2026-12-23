@@ -38,7 +38,7 @@ export async function saveGoogleTokens(tokens) {
 }
 export async function googleConnected() {
   const a = await readJson(AUTH_FILE, {});
-  return Boolean(a.refresh_token || a.access_token);
+  // A short-lived access token alone does not mean the account is durably connected.\n  // The refresh token is what lets the app renew access after every expiry/restart.\n  return Boolean(a.refresh_token);
 }
 async function accessToken() {
   const auth = await readJson(AUTH_FILE, {});
