@@ -62,8 +62,15 @@ app.post("/api/syncs", async (req,res) => {
 });
 app.post("/api/syncs/:id/run", async (req,res) => {
   if(!(await googleConnected()))return res.status(400).json({error:"Conecte o Google Drive antes de sincronizar."});
-  try { const result=await syncMapping(req.params.id,"manual");res.json({ok:true,result}); }
-  catch(e){res.status(500).json({error:e.message});}
+  const mappings=await getMappings();
+  const mapping=mappings.find(x=>x.id===req.params.id);
+  if(!mapping)return res.status(404).json({error:"Sincronização não encontrada."});
+  if(mapping.status==="syncing")return res.status(409).json({error:"Esta pasta já está sendo sincronizada."});
+  // Execute independently from the HTTP request to avoid Railway request timeouts.
+  syncMapping(req.params.id,"manual")
+    .then(result=>console.log("Sync completed:",mapping.folderName,result))
+    .catch(error=>console.error("Sync failed:",mapping.folderName,error.message));
+  res.status(202).json({ok:true,started:true,message:"Sincronização iniciada em segundo plano."});
 });
 app.delete("/api/syncs/:id", async (req,res) => {
   const mappings=await getMappings(),next=mappings.filter(x=>x.id!==req.params.id);
