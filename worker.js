@@ -43,7 +43,14 @@ async function getPage(url) {
   return r.text();
 }
 function isListing(p){return /\/(categories|category|albums|album-list|photos)\/?$/i.test(p)||/\/categories\//i.test(p);}
-function isAlbum(p){return /\/(albums?|photos?)\/[^/]+/i.test(p);}
+function albumId(url){
+  try {
+    const p=new URL(url).pathname;
+    const m=p.match(/\/(?:albums?|album)\/(\d+)(?:\/|$)/i);
+    return m?.[1]||null;
+  } catch { return null; }
+}
+function isAlbum(p){return /\/(?:albums?|album)\/\d+(?:\/|$)/i.test(p);}
 function internalLinks($,base,host){
   const out=new Set();
   $("a[href]").each((_,el)=>{
@@ -51,7 +58,7 @@ function internalLinks($,base,host){
     const x=new URL(u);if(x.hostname!==host)return;
     if(/\.(jpg|jpeg|png|gif|webp|avif|zip|pdf|css|js)$/i.test(x.pathname))return;
     if(/login|sign.?in|logout|register|javascript|undefined/i.test(x.pathname))return;
-    if(x.pathname==="/"||x.pathname==="/")return;
+    if(x.pathname==="/")return;
     x.hash="";out.add(x.href);
   });
   return [...out];
@@ -68,34 +75,39 @@ export async function runJob({id,DATA,getJobs,saveJobs,controller}){
   if(!host.endsWith(".yupoo.com")||host.includes("undefined"))throw new Error("URL inicial inválida: informe uma página real do Yupoo.");
   const folder=path.join(DATA,"jobs",id,"batch-01");await fs.rm(folder,{recursive:true,force:true});await fs.mkdir(folder,{recursive:true});await fs.mkdir(path.join(DATA,"zips"),{recursive:true});
   await update(j=>{j.status="mapping";j.progress=0;j.pagesVisited=0;j.linksDiscovered=0;j.albumsFound=0;j.imagesFound=0;j.imagesDownloaded=0;j.errors=[];j.zips=[];j.currentPage=start.href;});
-  const queue=[{url:start.href,depth:0}],seen=new Set(),albums=new Map(),maxPages=Math.max(1,Number(process.env.MAX_PAGES||80)),maxAlbums=Math.max(1,Number(process.env.MAX_ALBUMS||40));
-  let pages=0,linksCount=0;
-  while(queue.length&&pages<maxPages&&albums.size<maxAlbums){
+  const queue=[{url:start.href,depth:0}],albumQueue=[],seen=new Set(),albums=new Map(),candidateIds=new Set(),maxPages=Math.max(1,Number(process.env.MAX_PAGES||80)),maxAlbums=Math.max(1,Number(process.env.MAX_ALBUMS||40));
+  let pages=0,linksCount=0,albumLinks=0;
+  while((queue.length||albumQueue.length)&&pages<maxPages&&albums.size<maxAlbums){
     await waitIfPaused(controller);if(controller.stop)break;
-    const item=queue.shift();if(seen.has(item.url))continue;seen.add(item.url);pages++;
+    const item=albumQueue.length?albumQueue.shift():queue.shift();if(seen.has(item.url))continue;seen.add(item.url);pages++;
     await update(j=>{j.currentPage=item.url;j.pagesVisited=pages;j.progress=Math.min(29,Math.round(pages/maxPages*29));});
     let html;try{html=await getPage(item.url);}catch(e){await update(j=>j.errors.push(e.message));if(/HTTP 401|HTTP 403|HTTP 429|limitou|Redirecionamento/i.test(e.message))break;continue;}
-    const $=load(html),p=new URL(item.url).pathname,imgs=extractImages($,item.url),albumPage=isAlbum(p)||(!isListing(p)&&imgs.length>=3);
-    if(albumPage){
+    const $=load(html),p=new URL(item.url).pathname,imgs=extractImages($,item.url),id=albumId(item.url);
+    const looksAlbum=Boolean(id)||isAlbum(p);
+    if(looksAlbum){
       const key=item.url.split("#")[0],prev=albums.get(key);
-      albums.set(key,{url:key,title:$("title").first().text().trim()||$("h1").first().text().trim()||p.split("/").filter(Boolean).at(-1)||"album",images:[...new Set([...(prev?.images||[]),...imgs])]});
+      const title=$("title").first().text().trim()||$("h1").first().text().trim()||$("meta[property='og:title']").attr("content")||id||"album";
+      albums.set(key,{url:key,id,title,images:[...new Set([...(prev?.images||[]),...imgs])]});
     }
     const links=internalLinks($,item.url,host);linksCount+=links.length;
     for(const link of links){
       if(seen.has(link))continue;
-      const lp=new URL(link).pathname;
-      const anchorCandidate=isAlbum(lp)||isListing(lp);
-      if(anchorCandidate||item.depth<3)queue.push({url:link,depth:item.depth+1});
+      const lp=new URL(link).pathname,productId=albumId(link);
+      if(productId){
+        if(!candidateIds.has(productId)){candidateIds.add(productId);albumLinks++;albumQueue.push({url:link,depth:item.depth+1});}
+      } else if(/\/categories\/\d+/i.test(lp)||/\/categories\/?$/i.test(lp)||/\/albums\/?$/i.test(lp)){
+        if(!seen.has(link)&&!queue.some(q=>q.url===link))queue.push({url:link,depth:item.depth+1});
+      }
     }
     const imageCount=[...albums.values()].reduce((n,a)=>n+a.images.length,0);
-    await update(j=>{j.pagesVisited=pages;j.linksDiscovered=linksCount;j.albumsFound=albums.size;j.imagesFound=imageCount;j.progress=Math.min(29,Math.round(pages/maxPages*29));});
-    await delay(500);
+    await update(j=>{j.pagesVisited=pages;j.linksDiscovered=linksCount;j.albumLinksFound=albumLinks;j.albumsFound: j.albumsFound; j.albumsFound=albums.size;j.imagesFound=imageCount;j.progress=Math.min(29,Math.round(pages/maxPages*29));});
+    await delay(250);
   }
   if(controller.stop)throw new Error("Lote interrompido pelo usuário.");
   const usable=[...albums.values()].filter(a=>a.images.length);
   if(!usable.length){
     const errors=(await getJobs()).find(x=>x.id===id)?.errors?.slice(0,3).join(" | ");
-    throw new Error(`Mapeamento sem resultados: ${pages} páginas visitadas, ${linksCount} links internos examinados, ${albums.size} álbuns e 0 imagens válidas. ${errors||"A estrutura atual do Yupoo não foi reconhecida; nenhum ZIP foi criado."}`);
+    throw new Error(`Mapeamento sem resultados: ${pages} páginas visitadas, ${linksCount} links internos examinados, ${albumLinks} links de produto (/albums/ID) validados, ${albums.size} páginas de álbum e 0 imagens válidas. ${errors||"Nenhuma imagem pública foi reconhecida nas páginas de produto; nenhum ZIP foi criado."}`);
   }
   await update(j=>{j.status="downloading";j.albumsFound=usable.length;});
   let downloaded=0,ai=0;
