@@ -38,7 +38,7 @@ export async function saveGoogleTokens(tokens) {
 }
 export async function googleConnected() {
   const a = await readJson(AUTH_FILE, {});
-  // A short-lived access token alone does not mean the account is durably connected.\n  // The refresh token is what lets the app renew access after every expiry/restart.\n  return Boolean(a.refresh_token);
+  // A valid access token is enough to complete the current connection and use Drive now.\n  // Prefer a refresh token for automatic renewal, but do not show "disconnected"\n  // immediately after OAuth when Google omits refresh_token on a repeat consent.\n  return Boolean(a.refresh_token || (a.access_token && a.expiry_date > Date.now()));
 }
 async function accessToken() {
   const auth = await readJson(AUTH_FILE, {});
