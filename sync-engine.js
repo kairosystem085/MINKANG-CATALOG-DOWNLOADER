@@ -6,6 +6,40 @@ const running = new Set();
 const hash = value => crypto.createHash("sha256").update(value).digest("hex");
 const monthLater = date => { const d = new Date(date); d.setMonth(d.getMonth() + 1); return d.toISOString(); };
 
+const transientNetworkError = error => {
+  const message = String(error?.cause?.message || error?.message || error);
+  return /fetch failed|terminated|ECONNRESET|ETIMEDOUT|UND_ERR|socket|network|aborted|EAI_AGAIN|ECONNREFUSED/i.test(message)
+    || error?.name === "TimeoutError" || error?.name === "AbortError";
+};
+async function fetchYupooImage(url, productUrl) {
+  let lastError;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try {
+      const response = await fetch(url, {
+        headers: {
+          "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
+          referer: productUrl,
+          accept: "image/avif,image/webp,image/*,*/*;q=0.8",
+          "cache-control": "no-cache"
+        },
+        signal: AbortSignal.timeout(60000)
+      });
+      if ([500, 502, 503, 504].includes(response.status) && attempt < 5) {
+        await response.body?.cancel().catch(() => {});
+        await new Promise(resolve => setTimeout(resolve, attempt * 2000));
+        continue;
+      }
+      if (!response.ok) throw new Error("HTTP " + response.status + " ao baixar imagem do Yupoo.");
+      return response;
+    } catch (error) {
+      lastError = error;
+      if (!transientNetworkError(error) || attempt === 5) break;
+      await new Promise(resolve => setTimeout(resolve, attempt * 2500));
+    }
+  }
+  throw new Error("Falha de conexão ao baixar imagem do álbum após 5 tentativas: " + (lastError?.cause?.message || lastError?.message || lastError));
+}
+
 export async function syncMapping(mappingId, reason = "manual") {
   if (running.has(mappingId)) throw new Error("Esta pasta já está sendo sincronizada.");
   running.add(mappingId);
@@ -81,14 +115,7 @@ export async function syncMapping(mappingId, reason = "manual") {
           }
           continue;
         }
-        const response = await fetch(imageUrl, {
-          headers: {
-            "user-agent": "Mozilla/5.0 Chrome/131",
-            referer: product.url,
-            accept: "image/avif,image/webp,image/*,*/*;q=0.8"
-          },
-          signal: AbortSignal.timeout(30000)
-        });
+        const response = await fetchYupooImage(imageUrl, product.url);
         if (!response.ok) throw new Error("Não foi possível baixar uma imagem do álbum " + product.id + " (HTTP " + response.status + ").");
         const mime = response.headers.get("content-type") || "image/jpeg";
         if (!mime.startsWith("image/")) throw new Error("O Yupoo retornou um arquivo que não é imagem para o álbum " + product.id + ".");
