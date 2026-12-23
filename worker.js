@@ -252,52 +252,46 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
       || $("meta[property='og:title']").attr("content")
       || $("title").first().text().trim()
       || item.title;
-    // On an album page, only image anchors using Yupoo's numeric image route
-    // (for example /47615413?uid=1) are gallery photos. Read the CDN URL from
-    // that same anchor's image, preferring the original/full-size attributes.
+    // Collect the complete gallery in DOM order, not just the first numeric
+    // image-page anchor. Yupoo often exposes the cover as a numeric link while
+    // the remaining photos are lazy-loaded in sibling gallery nodes.
     const images = [];
     const imageSeen = new Set();
+    const addGalleryImage = (raw) => {
+      const image = abs(item.url, raw);
+      if (image && imageUrl(image) && !imageSeen.has(image)) {
+        imageSeen.add(image);
+        images.push(image);
+      }
+    };
+    const gallery = $(".showalbum__children, .showalbum__gallery, .album__children, .album__photos, .photo-list, .showalbum").first();
+    if (gallery.length) {
+      gallery.find("[data-origin-src], img").each((_, el) => {
+        const img = $(el);
+        for (const attr of ["data-origin-src", "data-original", "data-src", "data-lazyload", "data-ks-lazyload", "data-ks-lazy-load", "src"]) {
+          const raw = img.attr(attr);
+          if (raw) addGalleryImage(raw);
+        }
+      });
+    }
+    // Also include numeric image-page anchors (e.g. /47615413?uid=1) for
+    // layouts where the gallery wrapper is absent or incomplete.
     $("a[href]").each((_, el) => {
       const anchor = $(el);
-      const rawHref = anchor.attr("href") || "";
-      const parsed = abs(item.url, rawHref);
+      const parsed = abs(item.url, anchor.attr("href"));
       if (!parsed) return;
       const imagePage = new URL(parsed);
       if (imagePage.hostname !== host || !/^\/\d+\/?$/i.test(imagePage.pathname)) return;
       const img = anchor.find("img").first();
       if (!img.length) return;
-      const candidates = [
-        img.attr("data-origin-src"), img.attr("data-original"),
-        img.attr("data-src"), img.attr("data-lazyload"),
-        img.attr("data-ks-lazyload"), img.attr("src")
-      ];
-      for (const candidate of candidates) {
-        const image = abs(item.url, candidate);
-        if (image && imageUrl(image) && !imageSeen.has(image)) {
-          imageSeen.add(image);
-          images.push(image);
-          break;
-        }
+      for (const attr of ["data-origin-src", "data-original", "data-src", "data-lazyload", "data-ks-lazyload", "data-ks-lazy-load", "src"]) {
+        const raw = img.attr(attr);
+        if (raw) addGalleryImage(raw);
       }
     });
-    // Fallback to gallery-only selectors when Yupoo renders images without
-    // numeric image-page anchors. Never scan the whole document/body.
-    if (!images.length) {
-      const gallery = $(".showalbum__children, .showalbum__gallery, .album__photos, .photo-list, .showalbum").first();
-      if (gallery.length) {
-        gallery.find("[data-origin-src], img[data-original], img[data-src], img[src]").each((_, el) => {
-          const img = $(el);
-          for (const attr of ["data-origin-src", "data-original", "data-src", "src"]) {
-            const image = abs(item.url, img.attr(attr));
-            if (image && imageUrl(image) && !imageSeen.has(image)) {
-              imageSeen.add(image);
-              images.push(image);
-              break;
-            }
-          }
-        });
-      }
-    }
+    // Last resort: use the album page's own full-size Yupoo CDN image fields.
+    // This runs even if one anchor was found, preventing a one-photo result.
+    for (const image of extractImages($, item.url)) addGalleryImage(image);
     checked++;
     products.push({ ...item, title: cleanName(title, item.title), images });
     await onProgress({
