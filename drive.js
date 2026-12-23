@@ -25,7 +25,7 @@ export function googleAuthUrl(state) {
     client_id: process.env.GOOGLE_CLIENT_ID,
     redirect_uri: redirect,
     response_type: "code",
-    scope: "https://www.googleapis.com/auth/drive.file",
+    scope: "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.metadata.readonly",
     access_type: "offline",
     prompt: "consent",
     state
