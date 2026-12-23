@@ -25,7 +25,7 @@ export function googleAuthUrl(state) {
     client_id: process.env.GOOGLE_CLIENT_ID,
     redirect_uri: redirect,
     response_type: "code",
-    scope: "https://www.googleapis.com/auth/drive",
+    scope: "https://www.googleapis.com/auth/drive.file",
     access_type: "offline",
     prompt: "consent",
     state
@@ -95,3 +95,5 @@ export async function saveSyncState(state) { return writeJson(path.join(DATA, "d
 export async function getMappings() { return readJson(path.join(DATA, "drive-mappings.json"), []); }
 export async function saveMappings(items) { return writeJson(path.join(DATA, "drive-mappings.json"), items); }
 export async function getRootFolderId() { return findOrCreateFolder("MINKANG - CATÁLOGO"); }
+
+export async function getPickerToken() { return accessToken(); }
