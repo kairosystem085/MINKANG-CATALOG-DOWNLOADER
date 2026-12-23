@@ -6,250 +6,121 @@ import { load } from "cheerio";
 import archiver from "archiver";
 import { createWriteStream } from "node:fs";
 
-const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36";
-const waitIfPaused = async c => { while (c.paused && !c.stop) await delay(400); };
+const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36";
+const waitIfPaused = async c => { while (c.paused && !c.stop) await delay(300); };
 const hash = s => crypto.createHash("sha1").update(s).digest("hex").slice(0, 16);
-function abs(base, value) {
+const abs = (base, value) => { try { const s=String(value||"").trim().replace(/&amp;/g,"&"); return !s||s.startsWith("data:")||s.startsWith("javascript:")?null:new URL(s,base).href; } catch { return null; } };
+function imageUrl(url) {
   try {
-    const cleaned = String(value || "").trim().replace(/^['"]|['"]$/g, "");
-    if (!cleaned || cleaned.startsWith("data:") || cleaned.startsWith("javascript:")) return null;
-    return new URL(cleaned.replace(/&amp;/g, "&"), base).href;
-  } catch { return null; }
-}
-function isImageUrl(value) {
-  try {
-    const u = new URL(value);
-    const host = u.hostname.toLowerCase();
-    const path = u.pathname.toLowerCase();
-    const knownImageHost = /(^|\.)photo\.yupoo\.com$/.test(host) || /(^|\.)(yupoo|alicdn|alicdn\.com|alicdn\.net|qpic\.cn)$/.test(host);
-    const imageExtension = /\.(jpe?g|png|webp|gif|avif|bmp|heic?)(?:$)/i.test(path);
-    return (knownImageHost || imageExtension) &&
-      !/(avatar|logo|icon|qrcode|qr-code|default|placeholder)/i.test(path);
+    const u=new URL(url), h=u.hostname.toLowerCase(), p=u.pathname.toLowerCase();
+    return (/photo\.yupoo\.com$/.test(h)||/\.(jpe?g|png|webp|gif|avif|bmp|heic?)$/i.test(p)||/image|img|photo|pic/i.test(h)) &&
+      !/(avatar|logo|icon|qrcode|qr-code|placeholder)/i.test(p);
   } catch { return false; }
 }
-function imageCandidates($, base) {
-  const found = new Set();
-  const attrs = ["data-origin-src","data-original","data-src","data-lazyload","data-ks-lazyload","data-ks-lazy-load","data-url","data-image","data-img","original","src","href"];
-  $("img, source, [data-origin-src], [data-original], [data-src], [data-url], [style]").each((_, el) => {
-    const node = $(el);
-    for (const key of attrs) {
-      const url = abs(base, node.attr(key));
-      if (url && isImageUrl(url)) found.add(url);
-    }
-    for (const key of ["srcset","data-srcset","data-lazy-srcset"]) {
-      const set = node.attr(key) || "";
-      for (const entry of set.split(",")) {
-        const url = abs(base, entry.trim().split(/\s+/)[0]);
-        if (url && isImageUrl(url)) found.add(url);
-      }
-    }
-    const style = node.attr("style") || "";
-    for (const match of style.matchAll(/url\((['"]?)(.*?)\1\)/gi)) {
-      const url = abs(base, match[2]);
-      if (url && isImageUrl(url)) found.add(url);
-    }
+function extractImages($, base) {
+  const found=new Set(), attrs=["data-origin-src","data-original","data-src","data-lazyload","data-ks-lazyload","data-ks-lazy-load","data-url","data-image","data-img","original","src"];
+  $("img,source,[data-origin-src],[data-original],[data-src],[data-url],[style]").each((_,el)=>{
+    const n=$(el);
+    for(const a of attrs){const u=abs(base,n.attr(a));if(u&&imageUrl(u))found.add(u);}
+    for(const a of ["srcset","data-srcset","data-lazy-srcset"]) for(const part of (n.attr(a)||"").split(",")){const u=abs(base,part.trim().split(/\s+/)[0]);if(u&&imageUrl(u))found.add(u);}
+    for(const m of (n.attr("style")||"").matchAll(/url\((['"]?)(.*?)\1\)/gi)){const u=abs(base,m[2]);if(u&&imageUrl(u))found.add(u);}
   });
-  for (const script of $("script").toArray()) {
-    const content = $(script).html() || "";
-    const matches = content.match(/https?:\\?\/\\?\/[^\s"'<>\\]+/g) || [];
-    for (let raw of matches) {
-      raw = raw.replace(/\\\//g, "/").replace(/[),;]+$/, "");
-      const url = abs(base, raw);
-      if (url && isImageUrl(url)) found.add(url);
+  for(const script of $("script").toArray()){
+    const s=$(script).html()||"";
+    for(const m of s.matchAll(/(?:https?:)?\\?\/\\?\/[^\s"'<>\\]+/g)){
+      const raw=m[0].replace(/^\/\//,"https://").replace(/\\\//g,"/").replace(/[),;]+$/,"");
+      const u=abs(base,raw);if(u&&imageUrl(u))found.add(u);
     }
   }
-  const og = $('meta[property="og:image"], meta[name="twitter:image"]').attr("content");
-  const ogUrl = abs(base, og);
-  if (ogUrl && isImageUrl(ogUrl)) found.add(ogUrl);
   return [...found];
 }
-async function fetchPage(url) {
-  const response = await fetch(url, {
-    headers: { "user-agent": UA, "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" },
-    signal: AbortSignal.timeout(30000)
+async function getPage(url) {
+  const r=await fetch(url,{headers:{"user-agent":UA,"accept":"text/html,application/xhtml+xml,*/*;q=0.8"},signal:AbortSignal.timeout(25000)});
+  if([401,403,429].includes(r.status)) throw new Error(`Yupoo limitou o acesso (HTTP ${r.status}); coleta interrompida sem contornar a proteção.`);
+  if(!r.ok) throw new Error(`HTTP ${r.status} em ${url}`);
+  const final=new URL(r.url);
+  if(!final.hostname.endsWith(".yupoo.com")&&final.hostname!=="yupoo.com") throw new Error("Redirecionamento para domínio externo inesperado.");
+  return r.text();
+}
+function isListing(p){return /\/(categories|category|albums|album-list|photos)\/?$/i.test(p)||/\/categories\//i.test(p);}
+function isAlbum(p){return /\/(albums?|photos?)\/[^/]+/i.test(p);}
+function internalLinks($,base,host){
+  const out=new Set();
+  $("a[href]").each((_,el)=>{
+    const raw=$(el).attr("href"),u=abs(base,raw);if(!u)return;
+    const x=new URL(u);if(x.hostname!==host)return;
+    if(/\.(jpg|jpeg|png|gif|webp|avif|zip|pdf|css|js)$/i.test(x.pathname))return;
+    if(/login|sign.?in|logout|register|javascript|undefined/i.test(x.pathname))return;
+    if(x.pathname==="/"||x.pathname==="/")return;
+    x.hash="";out.add(x.href);
   });
-  if ([401,403,429].includes(response.status)) {
-    throw new Error(`Acesso limitado pelo Yupoo (HTTP ${response.status}). O lote foi interrompido sem tentar contornar a proteção.`);
-  }
-  if (!response.ok) throw new Error(`HTTP ${response.status} ao acessar ${url}`);
-  const finalUrl = new URL(response.url);
-  if (!finalUrl.hostname.endsWith(".yupoo.com") && finalUrl.hostname !== "yupoo.com") {
-    throw new Error("O Yupoo redirecionou para um domínio externo inesperado; coleta interrompida.");
-  }
-  return await response.text();
+  return [...out];
 }
-function isAlbumPath(pathname) {
-  return /^\/albums?\/[^/]+/i.test(pathname) || /^\/photos\/[^/]+\/albums?\/[^/]+/i.test(pathname);
+async function makeZip(folder,dest){
+  await new Promise((resolve,reject)=>{const out=createWriteStream(dest),zip=archiver("zip",{zlib:{level:5}});out.on("close",resolve);out.on("error",reject);zip.on("error",reject);zip.pipe(out);zip.directory(folder,false);zip.finalize();});
 }
-function isCatalogPath(pathname) {
-  return /^\/(categories|albums)(\/|$)/i.test(pathname) || /^\/photos\/[^/]+\/albums\/?$/i.test(pathname);
-}
-function linksFrom(html, base, allowedHost) {
-  const $ = load(html);
-  const links = new Set();
-  $("a[href]").each((_, el) => {
-    const url = abs(base, $(el).attr("href"));
-    if (!url) return;
-    const parsed = new URL(url);
-    if (parsed.hostname !== allowedHost) return;
-    if (/login|sign_in|undefined/i.test(parsed.pathname)) return;
-    if (/\.(jpe?g|png|webp|gif|avif|bmp|pdf|zip)$/i.test(parsed.pathname)) return;
-    parsed.hash = "";
-    if (isAlbumPath(parsed.pathname) || isCatalogPath(parsed.pathname) ||
-        /[?&](page|p)=\d+/i.test(parsed.search)) links.add(parsed.href);
-  });
-  return [...links];
-}
-async function zipFolder(folder, destination) {
-  await new Promise((resolve, reject) => {
-    const output = createWriteStream(destination);
-    const zip = archiver("zip", { zlib: { level: 5 } });
-    output.on("close", resolve);
-    output.on("error", reject);
-    zip.on("error", reject);
-    zip.pipe(output);
-    zip.directory(folder, false);
-    zip.finalize();
-  });
-}
-export async function pauseJob(id, getJobs, saveJobs) {
-  const jobs = await getJobs();
-  const job = jobs.find(item => item.id === id);
-  if (job) { job.status = "paused"; job.updatedAt = new Date().toISOString(); await saveJobs(jobs); }
-}
-export async function resumeJob() {}
-
-export async function runJob({ id, DATA, getJobs, saveJobs, controller }) {
-  const update = async fn => {
-    const jobs = await getJobs();
-    const job = jobs.find(item => item.id === id);
-    if (!job) return;
-    fn(job);
-    job.updatedAt = new Date().toISOString();
-    await saveJobs(jobs);
-  };
-  const jobAtStart = (await getJobs()).find(item => item.id === id);
-  if (!jobAtStart) throw new Error("Lote não encontrado.");
-  const startUrl = new URL(jobAtStart.url);
-  const allowedHost = startUrl.hostname.toLowerCase();
-  if (!allowedHost.endsWith(".yupoo.com") || allowedHost.includes("undefined")) throw new Error("A URL inicial não pertence a um endereço Yupoo válido.");
-  const root = path.join(DATA, "jobs", id);
-  const batchFolder = path.join(root, "batch-01");
-  await fs.rm(batchFolder, { recursive: true, force: true });
-  await fs.mkdir(batchFolder, { recursive: true });
-  await fs.mkdir(path.join(DATA, "zips"), { recursive: true });
-  await update(job => {
-    job.status = "mapping"; job.progress = 0; job.pagesVisited = 0;
-    job.albumsFound = 0; job.imagesFound = 0; job.imagesDownloaded = 0;
-    job.errors = []; job.zips = []; job.currentPage = startUrl.href;
-  });
-
-  const queue = [{ url: startUrl.href, depth: 0 }];
-  const seen = new Set();
-  const albums = new Map();
-  const maxPages = Math.max(1, Number(process.env.MAX_PAGES || 80));
-  const maxAlbums = Math.max(1, Number(process.env.MAX_ALBUMS || 40));
-  let pages = 0;
-  let imagesFound = 0;
-
-  while (queue.length && pages < maxPages && albums.size < maxAlbums) {
-    await waitIfPaused(controller);
-    if (controller.stop) break;
-    const item = queue.shift();
-    if (seen.has(item.url)) continue;
-    seen.add(item.url);
-    pages++;
-    await update(job => { job.currentPage = item.url; job.pagesVisited = pages; });
-    let html;
-    try { html = await fetchPage(item.url); }
-    catch (error) {
-      await update(job => job.errors.push(error.message));
-      if (/HTTP 401|HTTP 403|HTTP 429|Acesso limitado|redirecionou/i.test(error.message)) break;
-      continue;
+export async function pauseJob(id,getJobs,saveJobs){const jobs=await getJobs(),j=jobs.find(x=>x.id===id);if(j){j.status="paused";j.updatedAt=new Date().toISOString();await saveJobs(jobs);}}
+export async function resumeJob(){}
+export async function runJob({id,DATA,getJobs,saveJobs,controller}){
+  const update=async fn=>{const jobs=await getJobs(),j=jobs.find(x=>x.id===id);if(j){fn(j);j.updatedAt=new Date().toISOString();await saveJobs(jobs);}};
+  const initial=(await getJobs()).find(x=>x.id===id);if(!initial)throw new Error("Lote não encontrado.");
+  const start=new URL(initial.url),host=start.hostname.toLowerCase();
+  if(!host.endsWith(".yupoo.com")||host.includes("undefined"))throw new Error("URL inicial inválida: informe uma página real do Yupoo.");
+  const folder=path.join(DATA,"jobs",id,"batch-01");await fs.rm(folder,{recursive:true,force:true});await fs.mkdir(folder,{recursive:true});await fs.mkdir(path.join(DATA,"zips"),{recursive:true});
+  await update(j=>{j.status="mapping";j.progress=0;j.pagesVisited=0;j.linksDiscovered=0;j.albumsFound=0;j.imagesFound=0;j.imagesDownloaded=0;j.errors=[];j.zips=[];j.currentPage=start.href;});
+  const queue=[{url:start.href,depth:0}],seen=new Set(),albums=new Map(),maxPages=Math.max(1,Number(process.env.MAX_PAGES||80)),maxAlbums=Math.max(1,Number(process.env.MAX_ALBUMS||40));
+  let pages=0,linksCount=0;
+  while(queue.length&&pages<maxPages&&albums.size<maxAlbums){
+    await waitIfPaused(controller);if(controller.stop)break;
+    const item=queue.shift();if(seen.has(item.url))continue;seen.add(item.url);pages++;
+    await update(j=>{j.currentPage=item.url;j.pagesVisited=pages;j.progress=Math.min(29,Math.round(pages/maxPages*29));});
+    let html;try{html=await getPage(item.url);}catch(e){await update(j=>j.errors.push(e.message));if(/HTTP 401|HTTP 403|HTTP 429|limitou|Redirecionamento/i.test(e.message))break;continue;}
+    const $=load(html),p=new URL(item.url).pathname,imgs=extractImages($,item.url),albumPage=isAlbum(p)||(!isListing(p)&&imgs.length>=3);
+    if(albumPage){
+      const key=item.url.split("#")[0],prev=albums.get(key);
+      albums.set(key,{url:key,title:$("title").first().text().trim()||$("h1").first().text().trim()||p.split("/").filter(Boolean).at(-1)||"album",images:[...new Set([...(prev?.images||[]),...imgs])]});
     }
-    const $ = load(html);
-    const pageUrl = new URL(item.url);
-    const images = imageCandidates($, item.url);
-    const albumLike = isAlbumPath(pageUrl.pathname);
-    if (albumLike) {
-      const key = item.url.replace(/#.*$/, "");
-      const existing = albums.get(key);
-      const merged = [...new Set([...(existing?.images || []), ...images])];
-      albums.set(key, {
-        url: key,
-        title: $("title").first().text().trim() || $("h1").first().text().trim() || pageUrl.pathname.split("/").filter(Boolean).at(-1) || "album",
-        images: merged
-      });
-      imagesFound = [...albums.values()].reduce((sum, album) => sum + album.images.length, 0);
+    const links=internalLinks($,item.url,host);linksCount+=links.length;
+    for(const link of links){
+      if(seen.has(link))continue;
+      const lp=new URL(link).pathname;
+      const anchorCandidate=isAlbum(lp)||isListing(lp);
+      if(anchorCandidate||item.depth<3)queue.push({url:link,depth:item.depth+1});
     }
-    for (const link of linksFrom(html, item.url, allowedHost)) {
-      if (!seen.has(link)) queue.push({ url: link, depth: item.depth + 1 });
+    const imageCount=[...albums.values()].reduce((n,a)=>n+a.images.length,0);
+    await update(j=>{j.pagesVisited=pages;j.linksDiscovered=linksCount;j.albumsFound=albums.size;j.imagesFound=imageCount;j.progress=Math.min(29,Math.round(pages/maxPages*29));});
+    await delay(500);
+  }
+  if(controller.stop)throw new Error("Lote interrompido pelo usuário.");
+  const usable=[...albums.values()].filter(a=>a.images.length);
+  if(!usable.length){
+    const errors=(await getJobs()).find(x=>x.id===id)?.errors?.slice(0,3).join(" | ");
+    throw new Error(`Mapeamento sem resultados: ${pages} páginas visitadas, ${linksCount} links internos examinados, ${albums.size} álbuns e 0 imagens válidas. ${errors||"A estrutura atual do Yupoo não foi reconhecida; nenhum ZIP foi criado."}`);
+  }
+  await update(j=>{j.status="downloading";j.albumsFound=usable.length;});
+  let downloaded=0,ai=0;
+  for(const album of usable){
+    await waitIfPaused(controller);if(controller.stop)break;ai++;
+    const dir=path.join(folder,`${String(ai).padStart(3,"0")}-${hash(album.url)}`);await fs.mkdir(dir,{recursive:true});
+    await fs.writeFile(path.join(dir,"album.txt"),`${album.title}\n${album.url}\n`);
+    for(let i=0;i<album.images.length;i++){
+      await waitIfPaused(controller);if(controller.stop)break;
+      const src=album.images[i];try{
+        const r=await fetch(src,{headers:{"user-agent":UA,"referer":album.url,"accept":"image/avif,image/webp,image/*,*/*;q=0.8"},signal:AbortSignal.timeout(25000)});
+        if(!r.ok)throw new Error(`HTTP ${r.status}`);
+        const type=r.headers.get("content-type")||"";if(!type.startsWith("image/"))throw new Error(`não é imagem: ${type}`);
+        const b=Buffer.from(await r.arrayBuffer());if(b.length<100)throw new Error("imagem vazia");
+        const ext=(new URL(src).pathname.match(/\.(jpe?g|png|webp|gif|avif|bmp)$/i)||[])[0]||".jpg";
+        await fs.writeFile(path.join(dir,`${String(i+1).padStart(3,"0")}-${hash(src)}${ext}`),b);downloaded++;
+      }catch(e){await update(j=>j.errors.push(`${src}: ${e.message}`));}
+      await update(j=>{j.imagesDownloaded=downloaded;j.progress=Math.min(95,29+Math.round(ai/usable.length*66));});
+      await delay(250);
     }
-    await update(job => {
-      job.pagesVisited = pages;
-      job.albumsFound = albums.size;
-      job.imagesFound = imagesFound;
-      job.progress = Math.min(30, Math.round((pages / maxPages) * 30));
-    });
-    await delay(700);
+    await fs.writeFile(path.join(dir,"album.txt"),`${album.title}\n${album.url}\nImagens identificadas: ${album.images.length}\n`);
   }
-  if (controller.stop) throw new Error("Lote interrompido pelo usuário.");
-  const albumsWithImages = [...albums.values()].filter(album => album.images.length > 0);
-  if (!albums.size || !albumsWithImages.length) {
-    const detail = (await getJobs()).find(item => item.id === id)?.errors?.slice(0, 3).join(" | ");
-    throw new Error("O mapeamento não encontrou álbuns com imagens públicas. Nenhum ZIP foi criado. " +
-      (detail || `Páginas analisadas: ${pages}; álbuns identificados: ${albums.size}; imagens identificadas: ${imagesFound}. Confira se o Yupoo mudou a estrutura da página ou se o conteúdo exige acesso.`));
-  }
-  await update(job => { job.status = "downloading"; job.albumsFound = albumsWithImages.length; });
-  let downloaded = 0;
-  let albumIndex = 0;
-  for (const album of albumsWithImages) {
-    await waitIfPaused(controller);
-    if (controller.stop) break;
-    albumIndex++;
-    const folder = path.join(batchFolder, `${String(albumIndex).padStart(3,"0")}-${hash(album.url)}`);
-    await fs.mkdir(folder, { recursive: true });
-    await fs.writeFile(path.join(folder, "album.txt"), `${album.title}\n${album.url}\n`);
-    for (let index = 0; index < album.images.length; index++) {
-      await waitIfPaused(controller);
-      if (controller.stop) break;
-      const imageUrl = album.images[index];
-      const pathname = new URL(imageUrl).pathname;
-      const extMatch = pathname.match(/\.(jpe?g|png|webp|gif|avif|bmp|heic?)$/i);
-      const target = path.join(folder, `${String(index + 1).padStart(3,"0")}-${hash(imageUrl)}${extMatch ? "." + extMatch[1].toLowerCase() : ".jpg"}`);
-      try {
-        const response = await fetch(imageUrl, {
-          headers: { "user-agent": UA, "referer": album.url, "accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8" },
-          signal: AbortSignal.timeout(30000)
-        });
-        if (!response.ok) throw new Error(`imagem HTTP ${response.status}`);
-        const type = response.headers.get("content-type") || "";
-        if (!type.startsWith("image/")) throw new Error(`resposta não é imagem (${type || "tipo desconhecido"})`);
-        const buffer = Buffer.from(await response.arrayBuffer());
-        if (buffer.length < 100) throw new Error("arquivo de imagem inválido");
-        await fs.writeFile(target, buffer);
-        downloaded++;
-      } catch (error) {
-        await update(job => job.errors.push(`${imageUrl}: ${error.message}`));
-      }
-      await update(job => {
-        job.imagesDownloaded = downloaded;
-        job.progress = Math.min(95, 30 + Math.round((albumIndex / albumsWithImages.length) * 65));
-      });
-      await delay(300);
-    }
-    await fs.writeFile(path.join(folder, "album.txt"), `${album.title}\n${album.url}\nImagens identificadas: ${album.images.length}\n`);
-  }
-  if (controller.stop) throw new Error("Lote interrompido pelo usuário.");
-  if (!downloaded) throw new Error("Álbuns foram encontrados, mas nenhuma imagem foi baixada com sucesso. Nenhum ZIP foi gerado.");
-  const zipName = `minkang-lote-${id.slice(0,8)}.zip`;
-  const zipPath = path.join(DATA, "zips", zipName);
-  await zipFolder(batchFolder, zipPath);
-  const stat = await fs.stat(zipPath);
-  if (stat.size < 100) { await fs.rm(zipPath, {force:true}); throw new Error("ZIP não passou na validação de tamanho; arquivo descartado."); }
-  await update(job => {
-    job.status = "completed"; job.imagesDownloaded = downloaded; job.progress = 100;
-    job.zips = [{ name: zipName, url: `/api/zips/${zipName}` }];
-    job.report = { pagesVisited: pages, albumsFound: albumsWithImages.length, imagesFound, imagesDownloaded: downloaded, zipBytes: stat.size, errors: job.errors.length };
-  });
+  if(controller.stop)throw new Error("Lote interrompido pelo usuário.");
+  if(!downloaded)throw new Error("Álbuns encontrados, mas nenhuma imagem foi baixada; ZIP não criado.");
+  const name=`minkang-lote-${id.slice(0,8)}.zip`,dest=path.join(DATA,"zips",name);await makeZip(folder,dest);
+  const stat=await fs.stat(dest);if(stat.size<100){await fs.rm(dest,{force:true});throw new Error("ZIP inválido descartado.");}
+  await update(j=>{j.status="completed";j.progress=100;j.imagesDownloaded=downloaded;j.zips=[{name,url:`/api/zips/${name}`}];j.report={pagesVisited:pages,linksDiscovered:linksCount,albumsFound:usable.length,imagesDownloaded:downloaded,zipBytes:stat.size};});
 }
