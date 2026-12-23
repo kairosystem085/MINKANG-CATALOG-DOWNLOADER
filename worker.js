@@ -206,8 +206,11 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
   const host = start.hostname;
   const queue = [start.href], albumUrls = new Map(), seen = new Set();
   let listingPages = 0;
-  const maxPages = Math.max(1, Math.min(100, Number(process.env.MAX_PAGES || 100)));
-  while (queue.length && listingPages < maxPages) {
+  // Search is intentionally bounded: follow only pagination for this exact
+  // query, with a hard ceiling to prevent accidental account-wide crawling.
+  const maxPages = Math.max(1, Math.min(20, Number(process.env.SEARCH_MAX_PAGES || 20)));
+  const maxProducts = Math.max(1, Math.min(300, Number(process.env.SEARCH_MAX_PRODUCTS || 200)));
+  while (queue.length && listingPages < maxPages && albumUrls.size < maxProducts) {
     const url = queue.shift();
     if (seen.has(url)) continue;
     seen.add(url);
@@ -217,26 +220,29 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
     for (const pageUrl of searchPageLinks($, url, host)) {
       if (!seen.has(pageUrl) && !queue.includes(pageUrl)) queue.push(pageUrl);
     }
-    // The search result itself is the source of truth: only direct /albums/ID
-    // links present on its pages are products. Never crawl the account tree,
-    // related albums, category links, or other internal URLs.
+    // A product is a visible search card: a direct /albums/ID anchor that
+    // contains its own product image. Bare links elsewhere in the page
+    // (menus, hidden widgets, recommendations) are deliberately ignored.
     $("a[href]").each((_, el) => {
       const anchor = $(el);
       const link = abs(url, anchor.attr("href"));
-      if (!link) return;
+      if (!link || !anchor.find("img").length) return;
       const parsed = new URL(link);
-      if (parsed.hostname !== host || !/^\/albums\/\d+\/?$/i.test(parsed.pathname)) return;
-      const id = parsed.pathname.match(/^\/albums\/(\d+)/i)?.[1];
-      if (!id || albumUrls.has(id)) return;
+      if (parsed.hostname !== host || !/^\\/albums\\/\\d+\\/?$/i.test(parsed.pathname)) return;
+      const id = parsed.pathname.match(/^\\/albums\\/(\\d+)/i)?.[1];
+      if (!id || albumUrls.has(id) || albumUrls.size >= maxProducts) return;
+      const cardImage = anchor.find("img").first();
+      const imageHint = [cardImage.attr("data-origin-src"), cardImage.attr("data-original"), cardImage.attr("data-src"), cardImage.attr("src")].filter(Boolean).join(" ");
+      if (!/photo\\.yupoo\\.com|\\.(jpe?g|png|webp|gif|avif)(?:[?#]|$)/i.test(imageHint)) return;
       parsed.search = "";
       parsed.searchParams.set("uid", "1");
-      const titleHint = anchor.text().trim() || anchor.attr("title") || anchor.find("img").attr("alt") || "Produto " + id;
+      const titleHint = anchor.text().trim() || cardImage.attr("alt") || cardImage.attr("title") || "Produto " + id;
       albumUrls.set(id, { id, url: parsed.href, title: cleanName(titleHint, "Produto " + id) });
     });
     await onProgress({ phase: "search", pages: listingPages, productsFound: albumUrls.size, productsChecked: 0, imagesFound: 0 });
     await delay(150);
   }
-  if (!albumUrls.size) throw new Error("Nenhum link /albums/ID foi encontrado nas páginas da pesquisa do Yupoo.");
+  if (!albumUrls.size) throw new Error("Nenhum card de produto com imagem e link direto /albums/ID foi encontrado na busca.");
   const products = [];
   let checked = 0;
   for (const item of albumUrls.values()) {
@@ -246,7 +252,52 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
       || $("meta[property='og:title']").attr("content")
       || $("title").first().text().trim()
       || item.title;
-    const images = extractImages($, item.url);
+    // On an album page, only image anchors using Yupoo's numeric image route
+    // (for example /47615413?uid=1) are gallery photos. Read the CDN URL from
+    // that same anchor's image, preferring the original/full-size attributes.
+    const images = [];
+    const imageSeen = new Set();
+    $("a[href]").each((_, el) => {
+      const anchor = $(el);
+      const rawHref = anchor.attr("href") || "";
+      const parsed = abs(item.url, rawHref);
+      if (!parsed) return;
+      const imagePage = new URL(parsed);
+      if (imagePage.hostname !== host || !/^\\/\\d+\\/?$/i.test(imagePage.pathname)) return;
+      const img = anchor.find("img").first();
+      if (!img.length) return;
+      const candidates = [
+        img.attr("data-origin-src"), img.attr("data-original"),
+        img.attr("data-src"), img.attr("data-lazyload"),
+        img.attr("data-ks-lazyload"), img.attr("src")
+      ];
+      for (const candidate of candidates) {
+        const image = abs(item.url, candidate);
+        if (image && imageUrl(image) && !imageSeen.has(image)) {
+          imageSeen.add(image);
+          images.push(image);
+          break;
+        }
+      }
+    });
+    // Fallback to gallery-only selectors when Yupoo renders images without
+    // numeric image-page anchors. Never scan the whole document/body.
+    if (!images.length) {
+      const gallery = $(".showalbum__children, .showalbum__gallery, .album__photos, .photo-list, .showalbum").first();
+      if (gallery.length) {
+        gallery.find("[data-origin-src], img[data-original], img[data-src], img[src]").each((_, el) => {
+          const img = $(el);
+          for (const attr of ["data-origin-src", "data-original", "data-src", "src"]) {
+            const image = abs(item.url, img.attr(attr));
+            if (image && imageUrl(image) && !imageSeen.has(image)) {
+              imageSeen.add(image);
+              images.push(image);
+              break;
+            }
+          }
+        });
+      }
+    }
     checked++;
     products.push({ ...item, title: cleanName(title, item.title), images });
     await onProgress({
