@@ -4,6 +4,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { runJob, pauseJob, resumeJob } from "./worker.js";
+import { googleConfigured, googleAuthUrl, saveGoogleTokens, googleConnected, getMappings, saveMappings } from "./drive.js";
+import { syncMapping, runDueMonthlySyncs } from "./sync-engine.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA = process.env.DATA_DIR || path.join(__dirname, "data");
@@ -19,8 +21,50 @@ const file = path.join(DATA, "jobs.json");
 async function readJobs() { try { return JSON.parse(await fs.readFile(file, "utf8")); } catch { return []; } }
 async function writeJobs(jobs) { await fs.writeFile(file, JSON.stringify(jobs, null, 2)); }
 const active = new Map();
-app.get("/api/health", (_req,res) => res.json({ ok:true, app:"MINKANG Catalog Downloader" }));
+const oauthStates = new Set();
+app.get("/api/health", (_req,res) => res.json({ ok:true, app:"MINKANG Catalog Sync" }));
 app.get("/api/jobs", async (_req,res) => res.json(await readJobs()));
+app.get("/api/google/status", async (_req,res) => res.json({ configured:googleConfigured(), connected:await googleConnected(), redirectUri:process.env.APP_BASE_URL ? process.env.APP_BASE_URL.replace(/\/$/,"") + "/api/google/callback" : null }));
+app.get("/api/google/connect", async (_req,res) => {
+  if (!googleConfigured()) return res.status(503).send("Google Drive ainda não foi configurado. Adicione GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET e APP_BASE_URL nas variáveis do serviço.");
+  const state=crypto.randomBytes(24).toString("hex");oauthStates.add(state);
+  res.redirect(googleAuthUrl(state));
+});
+app.get("/api/google/callback", async (req,res) => {
+  const { code, state, error } = req.query;
+  if (error) return res.status(400).send("A autorização do Google foi cancelada: " + String(error));
+  if (!state || !oauthStates.has(String(state)) || !code) return res.status(400).send("Estado de autorização inválido ou expirado. Volte ao aplicativo e conecte novamente.");
+  oauthStates.delete(String(state));
+  try {
+    const redirect=process.env.APP_BASE_URL.replace(/\/$/,"") + "/api/google/callback";
+    const response=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({code:String(code),client_id:process.env.GOOGLE_CLIENT_ID,client_secret:process.env.GOOGLE_CLIENT_SECRET,redirect_uri:redirect,grant_type:"authorization_code"})});
+    const tokens=await response.json();if(!response.ok)throw new Error(tokens.error_description||tokens.error||"Falha ao conectar.");
+    await saveGoogleTokens({...tokens,expiry_date:Date.now()+(tokens.expires_in||3600)*1000});
+    res.redirect("/?google=connected");
+  } catch(e) { res.status(500).send("Não foi possível conectar o Google Drive: "+e.message); }
+});
+app.get("/api/syncs", async (_req,res) => res.json(await getMappings()));
+app.post("/api/syncs", async (req,res) => {
+  const folderName=String(req.body?.folderName||"").trim();
+  const yupooUrl=String(req.body?.yupooUrl||"").trim();
+  if(!folderName||folderName.length>80)return res.status(400).json({error:"Informe um nome de pasta válido (até 80 caracteres)."});
+  let parsed;try{parsed=new URL(yupooUrl)}catch{return res.status(400).json({error:"Informe o link de pesquisa do Yupoo."})}
+  if(parsed.hostname!=="minkang.x.yupoo.com"||parsed.pathname!=="/search/album"||!parsed.searchParams.get("q"))return res.status(400).json({error:"Use um link de pesquisa do Yupoo, como /search/album?...&q=flamengo."});
+  const mappings=await getMappings();
+  if(mappings.some(x=>x.folderName.toLowerCase()===folderName.toLowerCase()))return res.status(409).json({error:"Já existe uma sincronização cadastrada para essa pasta."});
+  const item={id:crypto.randomUUID(),folderName,yupooUrl,status:"idle",createdAt:new Date().toISOString(),nextSyncAt:new Date(new Date().setMonth(new Date().getMonth()+1)).toISOString(),history:[]};
+  mappings.unshift(item);await saveMappings(mappings);res.status(201).json(item);
+});
+app.post("/api/syncs/:id/run", async (req,res) => {
+  if(!(await googleConnected()))return res.status(400).json({error:"Conecte o Google Drive antes de sincronizar."});
+  try { const result=await syncMapping(req.params.id,"manual");res.json({ok:true,result}); }
+  catch(e){res.status(500).json({error:e.message});}
+});
+app.delete("/api/syncs/:id", async (req,res) => {
+  const mappings=await getMappings(),next=mappings.filter(x=>x.id!==req.params.id);
+  if(next.length===mappings.length)return res.status(404).json({error:"Sincronização não encontrada."});
+  await saveMappings(next);res.json({ok:true});
+});
 app.post("/api/jobs", async (req,res) => {
   const url = String(req.body?.url || "").trim();
   let parsed;
@@ -42,8 +86,12 @@ async function start(id) {
 app.post("/api/jobs/:id/pause", async (req,res) => { const c=active.get(req.params.id); if(c)c.paused=true; await pauseJob(req.params.id,readJobs,writeJobs); res.json({ok:true}); });
 app.post("/api/jobs/:id/resume", async (req,res) => { const jobs=await readJobs(); const j=jobs.find(x=>x.id===req.params.id); if(!j)return res.status(404).json({error:"Lote não encontrado"}); j.status="queued";j.updatedAt=new Date().toISOString();await writeJobs(jobs); const c=active.get(req.params.id); if(c)c.paused=false; else start(req.params.id); res.json({ok:true}); });
 app.get("/api/zips/:name", async (req,res) => {
-  const name=path.basename(req.params.name);
-  const target=path.join(DATA,"zips",name);
+  const name=path.basename(req.params.name),target=path.join(DATA,"zips",name);
   try { await fs.access(target); res.download(target); } catch { res.status(404).json({error:"ZIP ainda não disponível"}); }
 });
-app.listen(PORT,"0.0.0.0",()=>console.log(`MINKANG downloader listening on ${PORT}`));
+
+app.listen(PORT,"0.0.0.0",()=>{
+  console.log(`MINKANG sync app listening on ${PORT}`);
+  runDueMonthlySyncs().catch(e=>console.error("Monthly scheduler startup:",e.message));
+  setInterval(()=>runDueMonthlySyncs().catch(e=>console.error("Monthly scheduler:",e.message)),6*60*60*1000);
+});
