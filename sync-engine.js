@@ -60,7 +60,7 @@ export async function syncMapping(mappingId, reason = "manual") {
         const bytes = Buffer.from(await response.arrayBuffer());
         if (bytes.length < 100) throw new Error("Imagem vazia recebida do álbum " + product.id + ".");
         const ext = (new URL(imageUrl).pathname.match(/\.(jpe?g|png|webp|gif|avif|bmp)$/i) || [])[0] || ".jpg";
-        await uploadImage(saved.folderId, String(imageIndex).padStart(3, "0") + ext, bytes, mime);
+        await uploadImage(saved.folderId, String(imageIndex).padStart(3, "0") + "-" + digest.slice(0, 8) + ext, bytes, mime);
         saved.imageHashes.push(digest);
         known.add(digest);
         newImages++;
