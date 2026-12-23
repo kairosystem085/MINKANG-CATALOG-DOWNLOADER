@@ -43,6 +43,21 @@ async function getPage(url) {
   return r.text();
 }
 function isListing(p){return /\/(categories|category|albums|album-list|photos)\/?$/i.test(p)||/\/categories\//i.test(p);}
+function cleanName(value,fallback="SEM NOME"){
+  const s=String(value||"").normalize("NFKC").replace(/[<>:"/\\|?*\\x00-\\x1F]/g," ").replace(/\\s+/g," ").trim().replace(/[. ]+$/,"");
+  return (s||fallback).slice(0,90);
+}
+function searchPageLinks($,base,host){
+  const current=new URL(base),out=new Set();
+  $("a[href]").each((_,el)=>{
+    const u=abs(base,$(el).attr("href"));if(!u)return;
+    const x=new URL(u);
+    if(x.hostname!==host||x.pathname!==current.pathname||x.searchParams.get("q")!==current.searchParams.get("q"))return;
+    const keys=["page","p","pageNo","page_num","pageNum","currentPage"];
+    if(keys.some(k=>x.searchParams.has(k))&&x.href!==current.href){x.hash="";out.add(x.href);}
+  });
+  return [...out];
+}
 function albumId(url){
   try {
     const p=new URL(url).pathname;
@@ -74,8 +89,10 @@ export async function runJob({id,DATA,getJobs,saveJobs,controller}){
   const start=new URL(initial.url),host=start.hostname.toLowerCase();
   if(!host.endsWith(".yupoo.com")||host.includes("undefined"))throw new Error("URL inicial inválida: informe uma página real do Yupoo.");
   const folder=path.join(DATA,"jobs",id,"batch-01");await fs.rm(folder,{recursive:true,force:true});await fs.mkdir(folder,{recursive:true});await fs.mkdir(path.join(DATA,"zips"),{recursive:true});
+  const clubName=cleanName(start.searchParams.get("q")||start.searchParams.get("keyword")||start.searchParams.get("wd")||initial.title||"CLUBE");
+  const clubFolder=path.join(folder,clubName);await fs.mkdir(clubFolder,{recursive:true});
   await update(j=>{j.status="mapping";j.progress=0;j.pagesVisited=0;j.linksDiscovered=0;j.albumsFound=0;j.imagesFound=0;j.imagesDownloaded=0;j.errors=[];j.zips=[];j.currentPage=start.href;});
-  const queue=[{url:start.href,depth:0}],albumQueue=[],seen=new Set(),albums=new Map(),candidateIds=new Set(),maxPages=Math.max(1,Number(process.env.MAX_PAGES||80)),maxAlbums=Math.max(1,Number(process.env.MAX_ALBUMS||40));
+  const queue=[{url:start.href,depth:0}],albumQueue=[],seen=new Set(),albums=new Map(),candidateIds=new Set(),maxPages=Math.max(1,Number(process.env.MAX_PAGES||500)),maxAlbums=Math.max(1,Number(process.env.MAX_ALBUMS||5000));
   let pages=0,linksCount=0,albumLinks=0;
   while((queue.length||albumQueue.length)&&pages<maxPages&&albums.size<maxAlbums){
     await waitIfPaused(controller);if(controller.stop)break;
@@ -90,6 +107,9 @@ export async function runJob({id,DATA,getJobs,saveJobs,controller}){
       albums.set(key,{url:key,id,title,images:[...new Set([...(prev?.images||[]),...imgs])]});
     }
     const links=internalLinks($,item.url,host);linksCount+=links.length;
+    if(new URL(item.url).pathname==="/search/album"){
+      for(const pageUrl of searchPageLinks($,item.url,host)) if(!seen.has(pageUrl)&&!queue.some(q=>q.url===pageUrl)) queue.push({url:pageUrl,depth:item.depth+1});
+    }
     for(const link of links){
       if(seen.has(link))continue;
       const lp=new URL(link).pathname,productId=albumId(link);
@@ -113,7 +133,8 @@ export async function runJob({id,DATA,getJobs,saveJobs,controller}){
   let downloaded=0,ai=0;
   for(const album of usable){
     await waitIfPaused(controller);if(controller.stop)break;ai++;
-    const dir=path.join(folder,`${String(ai).padStart(3,"0")}-${hash(album.url)}`);await fs.mkdir(dir,{recursive:true});
+    const productName=cleanName(album.title||album.id||("PRODUTO "+String(ai).padStart(3,"0")),"PRODUTO "+String(ai).padStart(3,"0"));
+    const dir=path.join(clubFolder,String(ai).padStart(3,"0")+" - "+productName);await fs.mkdir(dir,{recursive:true});
     await fs.writeFile(path.join(dir,"album.txt"),`${album.title}\n${album.url}\n`);
     for(let i=0;i<album.images.length;i++){
       await waitIfPaused(controller);if(controller.stop)break;
