@@ -102,8 +102,20 @@ app.get("/api/zips/:name", async (req,res) => {
   try { await fs.access(target); res.download(target); } catch { res.status(404).json({error:"ZIP ainda não disponível"}); }
 });
 
-app.listen(PORT,"0.0.0.0",()=>{
+app.listen(PORT,"0.0.0.0",async()=>{
   console.log(`MINKANG sync app listening on ${PORT}`);
+  // A process restart clears in-memory tasks; release any persisted "syncing" flag.
+  const mappings=await getMappings();
+  let recovered=false;
+  for(const item of mappings){
+    if(item.status==="syncing"){
+      item.status="idle";
+      item.progress=null;
+      item.lastError="A sincronização anterior foi interrompida por uma reinicialização. Você pode iniciá-la novamente.";
+      recovered=true;
+    }
+  }
+  if(recovered)await saveMappings(mappings);
   runDueMonthlySyncs().catch(e=>console.error("Monthly scheduler startup:",e.message));
   setInterval(()=>runDueMonthlySyncs().catch(e=>console.error("Monthly scheduler:",e.message)),6*60*60*1000);
 });
