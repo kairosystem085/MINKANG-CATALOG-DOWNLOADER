@@ -1,7 +1,10 @@
 import crypto from "node:crypto";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const DATA = process.env.DATA_DIR || new URL("./data", import.meta.url).pathname;
-const AUTH_FILE = new URL("./data/google-auth.json", import.meta.url);
+const BASE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DATA = process.env.DATA_DIR || path.join(BASE_DIR, "data");
+const AUTH_FILE = path.join(DATA, "google-auth.json");
 const API = "https://www.googleapis.com/drive/v3";
 
 async function readJson(file, fallback) {
@@ -10,7 +13,7 @@ async function readJson(file, fallback) {
 }
 async function writeJson(file, value) {
   const fs = await import("node:fs/promises");
-  await fs.mkdir(new URL("./data", import.meta.url), { recursive: true }).catch(()=>{});
+  await fs.mkdir(DATA, { recursive: true });
   await fs.writeFile(file, JSON.stringify(value, null, 2));
 }
 export function googleConfigured() {
@@ -87,8 +90,8 @@ export async function uploadImage(folderId, filename, bytes, mimeType) {
     method: "POST", headers: { "content-type": "multipart/related; boundary=" + boundary }, body
   });
 }
-export async function getSyncState() { return readJson(new URL("./data/drive-sync-state.json", import.meta.url), {}); }
-export async function saveSyncState(state) { return writeJson(new URL("./data/drive-sync-state.json", import.meta.url), state); }
-export async function getMappings() { return readJson(new URL("./data/drive-mappings.json", import.meta.url), []); }
-export async function saveMappings(items) { return writeJson(new URL("./data/drive-mappings.json", import.meta.url), items); }
+export async function getSyncState() { return readJson(path.join(DATA, "drive-sync-state.json"), {}); }
+export async function saveSyncState(state) { return writeJson(path.join(DATA, "drive-sync-state.json"), state); }
+export async function getMappings() { return readJson(path.join(DATA, "drive-mappings.json"), []); }
+export async function saveMappings(items) { return writeJson(path.join(DATA, "drive-mappings.json"), items); }
 export async function getRootFolderId() { return findOrCreateFolder("MINKANG - CATÁLOGO"); }
