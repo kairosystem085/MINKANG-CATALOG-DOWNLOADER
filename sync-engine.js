@@ -115,7 +115,7 @@ export async function syncMapping(mappingId, reason = "manual") {
         }
         const productNumber = String(saved.sequence).padStart(3, "0");
         const imageNumber = String(index + 1).padStart(3, "0");
-        const safeTitle = String(product.title).replace(/[<>:"/\\|?*\\x00-\\x1F]/g, " ").replace(/\\s+/g, " ").trim().slice(0, 70) || "Produto";
+        const safeTitle = String(product.title).replace(/[<>:"/\\|?*\x00-\x1F]/g, " ").replace(/\s+/g, " ").trim().slice(0, 70) || "Produto";
         const filename = productNumber + " - " + safeTitle + " - " + imageNumber + " - " + contentDigest.slice(0, 8) + ext;
         await uploadImage(clubFolderId, filename, bytes, mime);
         saved.imageHashes.push(urlDigest, contentDigest);
