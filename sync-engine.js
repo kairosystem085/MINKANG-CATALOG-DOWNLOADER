@@ -1,0 +1,104 @@
+import crypto from "node:crypto";
+import { collectSearchProducts } from "./worker.js";
+import { getMappings, saveMappings, getSyncState, saveSyncState, getRootFolderId, findOrCreateFolder, uploadImage } from "./drive.js";
+
+const running = new Set();
+const hash = value => crypto.createHash("sha256").update(value).digest("hex");
+const monthLater = date => { const d = new Date(date); d.setMonth(d.getMonth() + 1); return d.toISOString(); };
+
+export async function syncMapping(mappingId, reason = "manual") {
+  if (running.has(mappingId)) throw new Error("Esta pasta já está sendo sincronizada.");
+  running.add(mappingId);
+  try {
+    let mappings = await getMappings();
+    const mapping = mappings.find(x => x.id === mappingId);
+    if (!mapping) throw new Error("Sincronização não encontrada.");
+    mapping.status = "syncing";
+    mapping.lastStartedAt = new Date().toISOString();
+    mapping.lastReason = reason;
+    mapping.lastError = null;
+    await saveMappings(mappings);
+
+    const rootId = await getRootFolderId();
+    const clubFolderId = mapping.driveFolderId || await findOrCreateFolder(mapping.folderName, rootId);
+    mapping.driveFolderId = clubFolderId;
+    mappings = await getMappings();
+    const current = mappings.find(x => x.id === mappingId);
+    Object.assign(current, { driveFolderId: clubFolderId, status: "syncing" });
+    await saveMappings(mappings);
+
+    const state = await getSyncState();
+    const mappingState = state[mappingId] || { products: {} };
+    let found = 0, newProducts = 0, newImages = 0, skippedImages = 0;
+    const products = await collectSearchProducts(mapping.yupooUrl, async progress => {
+      const all = await getMappings();
+      const item = all.find(x => x.id === mappingId);
+      if (item) { item.progress = progress; await saveMappings(all); }
+    });
+    found = products.length;
+    let sequence = Object.keys(mappingState.products).length;
+    for (const product of products) {
+      const key = String(product.id);
+      let saved = mappingState.products[key];
+      if (!saved) {
+        sequence++;
+        const folderName = String(sequence).padStart(3, "0") + " - " + product.title;
+        const folderId = await findOrCreateFolder(folderName, clubFolderId);
+        saved = mappingState.products[key] = { folderId, title: product.title, imageHashes: [] };
+        newProducts++;
+      }
+      const known = new Set(saved.imageHashes || []);
+      let imageIndex = 0;
+      for (const imageUrl of product.images) {
+        imageIndex++;
+        const digest = hash(imageUrl);
+        if (known.has(digest)) { skippedImages++; continue; }
+        const response = await fetch(imageUrl, { headers: { "user-agent": "Mozilla/5.0 Chrome/131", referer: product.url, accept: "image/avif,image/webp,image/*,*/*;q=0.8" }, signal: AbortSignal.timeout(30000) });
+        if (!response.ok) throw new Error("Não foi possível baixar uma imagem do álbum " + product.id + " (HTTP " + response.status + ").");
+        const mime = response.headers.get("content-type") || "image/jpeg";
+        if (!mime.startsWith("image/")) throw new Error("O Yupoo retornou um arquivo que não é imagem para o álbum " + product.id + ".");
+        const bytes = Buffer.from(await response.arrayBuffer());
+        if (bytes.length < 100) throw new Error("Imagem vazia recebida do álbum " + product.id + ".");
+        const ext = (new URL(imageUrl).pathname.match(/\.(jpe?g|png|webp|gif|avif|bmp)$/i) || [])[0] || ".jpg";
+        await uploadImage(saved.folderId, String(imageIndex).padStart(3, "0") + ext, bytes, mime);
+        saved.imageHashes.push(digest);
+        known.add(digest);
+        newImages++;
+        state[mappingId] = mappingState;
+        await saveSyncState(state);
+      }
+      saved.title = product.title;
+    }
+    state[mappingId] = mappingState;
+    await saveSyncState(state);
+    mappings = await getMappings();
+    const final = mappings.find(x => x.id === mappingId);
+    final.status = "idle";
+    final.lastSyncAt = new Date().toISOString();
+    final.nextSyncAt = monthLater(final.lastSyncAt);
+    final.lastError = null;
+    final.lastResult = { reason, productsFound: found, newProducts, newImages, skippedImages };
+    final.progress = null;
+    final.history = [{ at: final.lastSyncAt, ...final.lastResult }, ...(final.history || [])].slice(0, 24);
+    await saveMappings(mappings);
+    return final.lastResult;
+  } catch (error) {
+    const mappings = await getMappings();
+    const mapping = mappings.find(x => x.id === mappingId);
+    if (mapping) { mapping.status = "error"; mapping.lastError = error.message; mapping.progress = null; await saveMappings(mappings); }
+    throw error;
+  } finally {
+    running.delete(mappingId);
+  }
+}
+
+export async function runDueMonthlySyncs() {
+  const mappings = await getMappings();
+  const now = Date.now();
+  for (const item of mappings) {
+    if (item.status !== "syncing" && (!item.nextSyncAt || new Date(item.nextSyncAt).getTime() <= now)) {
+      try { await syncMapping(item.id, "monthly"); }
+      catch (error) { console.error("Monthly sync failed for", item.folderName, error.message); }
+    }
+  }
+}
