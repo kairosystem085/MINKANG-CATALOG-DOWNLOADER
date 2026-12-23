@@ -12,6 +12,7 @@ const DATA = process.env.DATA_DIR || path.join(__dirname, "data");
 const PORT = Number(process.env.PORT || 3000);
 const app = express();
 app.use(express.json({ limit: "1mb" }));
+app.use("/api", (_req,res,next) => { res.setHeader("Cache-Control","no-store, no-cache, must-revalidate, proxy-revalidate"); res.setHeader("Pragma","no-cache"); res.setHeader("Expires","0"); next(); });
 app.use(express.static(path.join(__dirname, "public")));
 await fs.mkdir(DATA, { recursive: true });
 await fs.mkdir(path.join(DATA, "jobs"), { recursive: true });
