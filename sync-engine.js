@@ -76,10 +76,10 @@ export async function syncMapping(mappingId, reason = "manual") {
         if (!mime.startsWith("image/")) throw new Error("O Yupoo retornou um arquivo que não é imagem para o álbum " + product.id + ".");
         const bytes = Buffer.from(await response.arrayBuffer());
         if (bytes.length < 100) throw new Error("Imagem vazia recebida do álbum " + product.id + ".");
-        const ext = (new URL(imageUrl).pathname.match(/\\.(jpe?g|png|webp|gif|avif|bmp)$/i) || [])[0] || ".jpg";
+        const ext = (new URL(imageUrl).pathname.match(/\.(jpe?g|png|webp|gif|avif|bmp)$/i) || [])[0] || ".jpg";
         const productNumber = String(saved.sequence).padStart(3, "0");
         const imageNumber = String(index + 1).padStart(3, "0");
-        const safeTitle = String(product.title).replace(/[<>:"/\\|?*\\x00-\\x1F]/g, " ").replace(/\\s+/g, " ").trim().slice(0, 70) || "Produto";
+        const safeTitle = String(product.title).replace(/[<>:"/\\|?*\x00-\x1F]/g, " ").replace(/\s+/g, " ").trim().slice(0, 70) || "Produto";
         const filename = productNumber + " - " + safeTitle + " - " + imageNumber + " - " + digest.slice(0, 8) + ext;
         await uploadImage(clubFolderId, filename, bytes, mime);
         saved.imageHashes.push(digest);
@@ -88,11 +88,6 @@ export async function syncMapping(mappingId, reason = "manual") {
         state[mappingId] = mappingState;
         await saveSyncState(state);
       }
-    }
-    state[mappingId] = mappingState;
-        await saveSyncState(state);
-      }
-      saved.title = product.title;
     }
     state[mappingId] = mappingState;
     await saveSyncState(state);
