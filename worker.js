@@ -100,7 +100,7 @@ export async function runJob({id,DATA,getJobs,saveJobs,controller}){
       }
     }
     const imageCount=[...albums.values()].reduce((n,a)=>n+a.images.length,0);
-    await update(j=>{j.pagesVisited=pages;j.linksDiscovered=linksCount;j.albumLinksFound=albumLinks;j.albumsFound: j.albumsFound; j.albumsFound=albums.size;j.imagesFound=imageCount;j.progress=Math.min(29,Math.round(pages/maxPages*29));});
+    await update(j=>{j.pagesVisited=pages;j.linksDiscovered=linksCount;j.albumLinksFound=albumLinks;j.albumsFound=albums.size;j.imagesFound=imageCount;j.progress=Math.min(29,Math.round(pages/maxPages*29));});
     await delay(250);
   }
   if(controller.stop)throw new Error("Lote interrompido pelo usuário.");
