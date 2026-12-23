@@ -86,5 +86,5 @@ export async function runJob({id,DATA,getJobs,saveJobs,controller}) {
   }
   const zipName=`minkang-lote-${id.slice(0,8)}.zip`,zipPath=path.join(DATA,"zips",zipName);
   await zipFolder(batchFolder,zipPath);
-  await update(j=>{j.status: j.status; j.status=controller.paused?"paused":(controller.stop?"paused":"completed");j.imagesDownloaded=downloaded;j.progress=100;j.zips=[{name:zipName,url:`/api/zips/${zipName}`}];j.report={pagesVisited:pages,albumsFound:albums.size,imagesDownloaded:downloaded,errors:j.errors.length};});
+  await update(j=>{j.status=controller.paused?"paused":(controller.stop?"paused":"completed");j.imagesDownloaded=downloaded;j.progress=100;j.zips=[{name:zipName,url:`/api/zips/${zipName}`}];j.report={pagesVisited:pages,albumsFound:albums.size,imagesDownloaded:downloaded,errors:j.errors.length};});
 }
