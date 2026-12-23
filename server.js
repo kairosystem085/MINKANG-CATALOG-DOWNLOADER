@@ -4,7 +4,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { runJob, pauseJob, resumeJob } from "./worker.js";
-import { googleConfigured, googleAuthUrl, saveGoogleTokens, googleConnected, getMappings, saveMappings } from "./drive.js";
+import { googleConfigured, googleAuthUrl, saveGoogleTokens, googleConnected, getPickerToken, getMappings, saveMappings } from "./drive.js";
 import { syncMapping, runDueMonthlySyncs } from "./sync-engine.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -24,7 +24,7 @@ const active = new Map();
 const oauthStates = new Set();
 app.get("/api/health", (_req,res) => res.json({ ok:true, app:"MINKANG Catalog Sync" }));
 app.get("/api/jobs", async (_req,res) => res.json(await readJobs()));
-app.get("/api/google/status", async (_req,res) => res.json({ configured:googleConfigured(), connected:await googleConnected(), redirectUri:process.env.APP_BASE_URL ? process.env.APP_BASE_URL.replace(/\/$/,"") + "/api/google/callback" : null }));
+app.get("/api/google/status", async (_req,res) => res.json({ configured:googleConfigured(), connected:await googleConnected(), pickerConfigured:Boolean(process.env.GOOGLE_API_KEY && process.env.GOOGLE_APP_ID), redirectUri:process.env.APP_BASE_URL ? process.env.APP_BASE_URL.replace(/\/$/,"") + "/api/google/callback" : null }));\napp.get("/api/google/picker-config", (_req,res) => res.json({ apiKey:process.env.GOOGLE_API_KEY || null, appId:process.env.GOOGLE_APP_ID || null }));\napp.get("/api/google/picker-token", async (_req,res) => { try { if(!(await googleConnected())) return res.status(401).json({error:"Conecte o Google Drive primeiro."}); res.json({accessToken:await getPickerToken()}); } catch(e) { res.status(500).json({error:e.message}); } });
 app.get("/api/google/connect", async (_req,res) => {
   if (!googleConfigured()) return res.status(503).send("Google Drive ainda não foi configurado. Adicione GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET e APP_BASE_URL nas variáveis do serviço.");
   const state=crypto.randomBytes(24).toString("hex");oauthStates.add(state);
@@ -46,13 +46,13 @@ app.get("/api/google/callback", async (req,res) => {
 app.get("/api/syncs", async (_req,res) => res.json(await getMappings()));
 app.post("/api/syncs", async (req,res) => {
   const folderName=String(req.body?.folderName||"").trim();
-  const yupooUrl=String(req.body?.yupooUrl||"").trim();
-  if(!folderName||folderName.length>80)return res.status(400).json({error:"Informe um nome de pasta válido (até 80 caracteres)."});
+  const yupooUrl=String(req.body?.yupooUrl||"").trim();\n  const driveFolderId=String(req.body?.driveFolderId||"").trim();\n  const driveFolderName=String(req.body?.driveFolderName||"").trim();
+  if(!folderName||folderName.length>80)return res.status(400).json({error:"Informe um nome de pasta válido (até 80 caracteres)."});\n  if(!driveFolderId||!driveFolderName)return res.status(400).json({error:"Selecione a pasta de destino no Google Drive."});
   let parsed;try{parsed=new URL(yupooUrl)}catch{return res.status(400).json({error:"Informe o link de pesquisa do Yupoo."})}
   if(parsed.hostname!=="minkang.x.yupoo.com"||parsed.pathname!=="/search/album"||!parsed.searchParams.get("q"))return res.status(400).json({error:"Use um link de pesquisa do Yupoo, como /search/album?...&q=flamengo."});
   const mappings=await getMappings();
   if(mappings.some(x=>x.folderName.toLowerCase()===folderName.toLowerCase()))return res.status(409).json({error:"Já existe uma sincronização cadastrada para essa pasta."});
-  const item={id:crypto.randomUUID(),folderName,yupooUrl,status:"idle",createdAt:new Date().toISOString(),nextSyncAt:new Date(new Date().setMonth(new Date().getMonth()+1)).toISOString(),history:[]};
+  const item={id:crypto.randomUUID(),folderName,yupooUrl,driveFolderId,driveFolderName,status:"idle",createdAt:new Date().toISOString(),nextSyncAt:new Date(new Date().setMonth(new Date().getMonth()+1)).toISOString(),history:[]};
   mappings.unshift(item);await saveMappings(mappings);res.status(201).json(item);
 });
 app.post("/api/syncs/:id/run", async (req,res) => {
