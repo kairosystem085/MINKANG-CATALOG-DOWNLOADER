@@ -12,27 +12,50 @@ const hash = s => crypto.createHash("sha1").update(s).digest("hex").slice(0, 16)
 const abs = (base, value) => { try { const s=String(value||"").trim().replace(/&amp;/g,"&"); return !s||s.startsWith("data:")||s.startsWith("javascript:")?null:new URL(s,base).href; } catch { return null; } };
 function imageUrl(url) {
   try {
-    const u=new URL(url), h=u.hostname.toLowerCase(), p=u.pathname.toLowerCase();
-    return (/photo\.yupoo\.com$/.test(h)||/\.(jpe?g|png|webp|gif|avif|bmp|heic?)$/i.test(p)||/image|img|photo|pic/i.test(h)) &&
-      !/(avatar|logo|icon|qrcode|qr-code|placeholder)/i.test(p);
+    const u=new URL(url),h=u.hostname.toLowerCase(),p=u.pathname.toLowerCase();
+    if(!/(^|\.)photo\.yupoo\.com$/.test(h)) return false;
+    if(!/\.(jpe?g|png|webp|gif|avif|bmp|heic?)$/i.test(p)) return false;
+    return !/(avatar|logo|icon|qrcode|qr-code|placeholder|banner)/i.test(p);
   } catch { return false; }
 }
 function extractImages($, base) {
-  const found=new Set(), attrs=["data-origin-src","data-original","data-src","data-lazyload","data-ks-lazyload","data-ks-lazy-load","data-url","data-image","data-img","original","src"];
-  $("img,source,[data-origin-src],[data-original],[data-src],[data-url],[style]").each((_,el)=>{
-    const n=$(el);
-    for(const a of attrs){const u=abs(base,n.attr(a));if(u&&imageUrl(u))found.add(u);}
-    for(const a of ["srcset","data-srcset","data-lazy-srcset"]) for(const part of (n.attr(a)||"").split(",")){const u=abs(base,part.trim().split(/\s+/)[0]);if(u&&imageUrl(u))found.add(u);}
-    for(const m of (n.attr("style")||"").matchAll(/url\((['"]?)(.*?)\1\)/gi)){const u=abs(base,m[2]);if(u&&imageUrl(u))found.add(u);}
-  });
-  for(const script of $("script").toArray()){
-    const s=$(script).html()||"";
-    for(const m of s.matchAll(/(?:https?:)?\\?\/\\?\/[^\s"'<>\\]+/g)){
-      const raw=m[0].replace(/^\/\//,"https://").replace(/\\\//g,"/").replace(/[),;]+$/,"");
-      const u=abs(base,raw);if(u&&imageUrl(u))found.add(u);
-    }
+  const found=[],seen=new Set();
+  const add=(raw)=>{
+    const u=abs(base,raw);if(!u||!imageUrl(u)||seen.has(u))return;
+    seen.add(u);found.push(u);
+  };
+  // Yupoo exposes the full-resolution image in data-origin-src. Prefer it
+  // and do not sweep every page image (which includes UI and thumbnails).
+  const selectors=[
+    "[data-origin-src]",
+    "img[data-original]",
+    "img[data-src]",
+    "img[data-lazyload]",
+    "img[data-ks-lazyload]",
+    "img[data-ks-lazy-load]"
+  ];
+  for(const selector of selectors){
+    $(selector).each((_,el)=>{
+      const n=$(el);
+      const w=Number(n.attr("width")||n.attr("data-width")||0);
+      const h=Number(n.attr("height")||n.attr("data-height")||0);
+      if((w&&w<180)||(h&&h<120))return;
+      for(const a of ["data-origin-src","data-original","data-src","data-lazyload","data-ks-lazyload","data-ks-lazy-load"]) add(n.attr(a));
+    });
   }
-  return [...found];
+  // Fallback only to full-size CDN images inside likely album/gallery regions.
+  if(!found.length){
+    const scopes=".showalbum__children,.showalbum__gallery,.album__children,.album__photos,.photo-list,.showalbum";
+    const root=$(scopes).length?$(scopes):$("body");
+    root.find("img[src],img[srcset]").each((_,el)=>{
+      const n=$(el),src=n.attr("src")||"";
+      if(!imageUrl(abs(base,src)||""))return;
+      const w=Number(n.attr("width")||0),h=Number(n.attr("height")||0);
+      if((w&&w<240)||(h&&h<160))return;
+      add(src);
+    });
+  }
+  return found;
 }
 async function getPage(url) {
   const r=await fetch(url,{headers:{"user-agent":UA,"accept":"text/html,application/xhtml+xml,*/*;q=0.8"},signal:AbortSignal.timeout(25000)});
@@ -103,7 +126,7 @@ export async function runJob({id,DATA,getJobs,saveJobs,controller}){
     const looksAlbum=Boolean(id)||isAlbum(p);
     if(looksAlbum){
       const key=item.url.split("#")[0],prev=albums.get(key);
-      const title=$("title").first().text().trim()||$("h1").first().text().trim()||$("meta[property='og:title']").attr("content")||id||"album";
+      const title=$("meta[property='og:title']").attr("content")||$("h1").first().text().trim()||$("title").first().text().trim()||id||"album";
       albums.set(key,{url:key,id,title,images:[...new Set([...(prev?.images||[]),...imgs])]});
     }
     const links=internalLinks($,item.url,host);linksCount+=links.length;
