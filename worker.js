@@ -256,12 +256,35 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
     // image-page anchor. Yupoo often exposes the cover as a numeric link while
     // the remaining photos are lazy-loaded in sibling gallery nodes.
     const images = [];
-    const imageSeen = new Set();
+    const imagePositions = new Map();
+    const imageVariantRank = (url) => {
+      const name = new URL(url).pathname.split("/").pop().toLowerCase();
+      if (/^(small|thumb|thumbnail|tiny|square)\./.test(name)) return 1;
+      if (/^medium\./.test(name)) return 2;
+      if (/^(large|big)\./.test(name)) return 3;
+      return 4; // original / unlabelled file is preferred
+    };
+    const imageIdentity = (url) => {
+      const parsed = new URL(url);
+      // Yupoo serves the same photo as small.jpeg, medium.jpeg, big.jpeg,
+      // etc. They are variants of one photo, not separate gallery entries.
+      parsed.pathname = parsed.pathname.replace(/\/(?:small|medium|large|big|thumb|thumbnail|tiny|square)\.(jpe?g|png|webp|gif|avif|bmp)$/i, "/PHOTO.$1");
+      parsed.search = "";
+      parsed.hash = "";
+      return parsed.href;
+    };
     const addGalleryImage = (raw) => {
       const image = abs(item.url, raw);
-      if (image && imageUrl(image) && !imageSeen.has(image)) {
-        imageSeen.add(image);
+      if (!image || !imageUrl(image)) return;
+      const key = imageIdentity(image);
+      const existingIndex = imagePositions.get(key);
+      if (existingIndex === undefined) {
+        imagePositions.set(key, images.length);
         images.push(image);
+      } else if (imageVariantRank(image) > imageVariantRank(images[existingIndex])) {
+        // Keep the first gallery position but upgrade its URL to the best
+        // available resolution when another attribute exposes a larger copy.
+        images[existingIndex] = image;
       }
     };
     const gallery = $(".showalbum__children, .showalbum__gallery, .album__children, .album__photos, .photo-list, .showalbum").first();
