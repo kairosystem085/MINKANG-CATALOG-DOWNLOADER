@@ -193,3 +193,51 @@ export async function runJob({id,DATA,getJobs,saveJobs,controller}){
   const stat=await fs.stat(dest);if(stat.size<100){await fs.rm(dest,{force:true});throw new Error("ZIP inválido descartado.");}
   await update(j=>{j.status="completed";j.progress=100;j.imagesDownloaded=downloaded;j.zips=[{name,url:`/api/zips/${name}`}];j.report={pagesVisited:pages,linksDiscovered:linksCount,albumsFound:usable.length,imagesDownloaded:downloaded,zipBytes:stat.size};});
 }
+
+
+// Search-specific collector used by the Google Drive synchronizer. It deliberately
+// follows only the search result pagination and album cards; it does not crawl
+// unrelated categories or the whole Yupoo account.
+export async function collectSearchProducts(searchUrl, onProgress = async () => {}) {
+  const start = new URL(searchUrl);
+  if (start.hostname !== "minkang.x.yupoo.com" || start.pathname !== "/search/album" || !start.searchParams.get("q")) {
+    throw new Error("Use o link de pesquisa do Yupoo com /search/album e o termo q=...");
+  }
+  const host = start.hostname;
+  const queue = [start.href], albumUrls = new Map(), seen = new Set();
+  let pages = 0;
+  const maxPages = Math.max(1, Number(process.env.MAX_PAGES || 500));
+  while (queue.length && pages < maxPages) {
+    const url = queue.shift();
+    if (seen.has(url)) continue;
+    seen.add(url); pages++;
+    const html = await getPage(url);
+    const $ = load(html);
+    for (const p of searchPageLinks($, url, host)) if (!seen.has(p) && !queue.includes(p)) queue.push(p);
+    for (const link of internalLinks($, url, host)) {
+      const id = albumId(link);
+      if (id && !albumUrls.has(id)) {
+        const title = $("a[href]").filter((_, el) => {
+          const href = abs(url, $(el).attr("href"));
+          return href && albumId(href) === id;
+        }).first().text().trim();
+        albumUrls.set(id, { id, url: link, title: cleanName(title, "Produto " + id) });
+      }
+    }
+    await onProgress({ phase: "search", pages, productsFound: albumUrls.size });
+    await delay(200);
+  }
+  const products = [];
+  let index = 0;
+  for (const item of albumUrls.values()) {
+    const html = await getPage(item.url);
+    const $ = load(html);
+    const title = $("meta[property='og:title']").attr("content") || $("h1").first().text().trim() || $("title").first().text().trim() || item.title;
+    const images = extractImages($, item.url);
+    products.push({ ...item, title: cleanName(title, item.title), images });
+    index++;
+    await onProgress({ phase: "albums", pages: pages + index, productsFound: albumUrls.size, productsChecked: index, imagesFound: products.reduce((n, p) => n + p.images.length, 0) });
+    await delay(200);
+  }
+  return products;
+}
