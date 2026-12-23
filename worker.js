@@ -120,7 +120,9 @@ export async function runJob({id,DATA,getJobs,saveJobs,controller}){
   let pages=0,linksCount=0,albumLinks=0;
   while((queue.length||albumQueue.length)&&pages<maxPages&&albums.size<maxAlbums){
     await waitIfPaused(controller);if(controller.stop)break;
-    const item=albumQueue.length?albumQueue.shift():queue.shift();if(seen.has(item.url))continue;seen.add(item.url);pages++;
+    // Drain listing/pagination pages before visiting product albums. This
+    // prevents the first result page's album queue from starving page 2+.
+    const item=queue.length?queue.shift():albumQueue.shift();if(seen.has(item.url))continue;seen.add(item.url);pages++;
     await update(j=>{j.currentPage=item.url;j.pagesVisited=pages;j.progress=Math.min(29,Math.round(pages/maxPages*29));});
     let html;try{html=await getPage(item.url);}catch(e){await update(j=>j.errors.push(e.message));if(/HTTP 401|HTTP 403|HTTP 429|limitou|Redirecionamento/i.test(e.message))break;continue;}
     const $=load(html),p=new URL(item.url).pathname,imgs=extractImages($,item.url),id=albumId(item.url);
@@ -130,9 +132,12 @@ export async function runJob({id,DATA,getJobs,saveJobs,controller}){
       const title=$("meta[property='og:title']").attr("content")||$("h1").first().text().trim()||$("title").first().text().trim()||id||"album";
       albums.set(key,{url:key,id,title,images:[...new Set([...(prev?.images||[]),...imgs])]});
     }
-    const links=internalLinks($,item.url,host);linksCount+=links.length;
     const currentPath = new URL(item.url).pathname;
     const isSearchPage = currentPath === "/search/album";
+    // In search mode, only listing/search pages are allowed to contribute
+    // candidate links. Album pages are detail pages, not discovery hubs.
+    const links = (!searchMode || isSearchPage) ? internalLinks($,item.url,host) : [];
+    linksCount += links.length;
     // A keyword search is already the exact scope requested by the user:
     // follow only its own pagination and album cards. Never recurse into the
     // store's category tree or related albums found inside product pages.
