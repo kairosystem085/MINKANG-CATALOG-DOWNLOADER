@@ -32,10 +32,17 @@ export async function syncMapping(mappingId, reason = "manual") {
     const products = await collectSearchProducts(mapping.yupooUrl, async progress => {
       const all = await getMappings();
       const item = all.find(x => x.id === mappingId);
-      if (item) { item.progress = progress; await saveMappings(all); }
+      if (item) {
+        const total = Math.max(1, Number(progress.productsFound || 0));
+        const checked = Number(progress.productsChecked || 0);
+        item.progress = { ...progress, percent: progress.phase === "search" ? 5 : Math.min(48, 10 + Math.round((checked / total) * 38)), imagesUploaded: 0 };
+        await saveMappings(all);
+      }
     });
     found = products.length;
     let sequence = Object.keys(mappingState.products).length;
+    const totalImages = products.reduce((count, product) => count + product.images.length, 0);
+    let uploadedImages = 0, processedProducts = 0;
     for (const product of products) {
       const key = String(product.id);
       let saved = mappingState.products[key];
@@ -59,10 +66,21 @@ export async function syncMapping(mappingId, reason = "manual") {
       if (!saved.sequence) saved.sequence = ++sequence;
       saved.title = product.title;
       const known = new Set(saved.imageHashes || []);
+      processedProducts++;
       for (let index = 0; index < product.images.length; index++) {
         const imageUrl = product.images[index];
         const digest = hash(imageUrl);
-        if (known.has(digest)) { skippedImages++; continue; }
+        if (known.has(digest)) {
+          skippedImages++;
+          uploadedImages++;
+          const all = await getMappings();
+          const activeItem = all.find(x => x.id === mappingId);
+          if (activeItem) {
+            activeItem.progress = { phase:"upload", pages:products.length, productsFound:products.length, productsChecked:processedProducts, imagesFound:totalImages, imagesUploaded:uploadedImages, percent:totalImages ? Math.min(99,50+Math.round((uploadedImages/totalImages)*49)) : 99 };
+            await saveMappings(all);
+          }
+          continue;
+        }
         const response = await fetch(imageUrl, {
           headers: {
             "user-agent": "Mozilla/5.0 Chrome/131",
@@ -85,8 +103,15 @@ export async function syncMapping(mappingId, reason = "manual") {
         saved.imageHashes.push(digest);
         known.add(digest);
         newImages++;
+        uploadedImages++;
         state[mappingId] = mappingState;
         await saveSyncState(state);
+        const all = await getMappings();
+        const activeItem = all.find(x => x.id === mappingId);
+        if (activeItem) {
+          activeItem.progress = { phase:"upload", pages:products.length, productsFound:products.length, productsChecked:processedProducts, imagesFound:totalImages, imagesUploaded:uploadedImages, percent:totalImages ? Math.min(99,50+Math.round((uploadedImages/totalImages)*49)) : 99 };
+          await saveMappings(all);
+        }
       }
     }
     state[mappingId] = mappingState;

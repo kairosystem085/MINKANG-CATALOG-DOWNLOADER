@@ -58,12 +58,29 @@ function extractImages($, base) {
   return found;
 }
 async function getPage(url) {
-  const r=await fetch(url,{headers:{"user-agent":UA,"accept":"text/html,application/xhtml+xml,*/*;q=0.8"},signal:AbortSignal.timeout(25000)});
-  if([401,403,429].includes(r.status)) throw new Error(`Yupoo limitou o acesso (HTTP ${r.status}); coleta interrompida sem contornar a proteção.`);
-  if(!r.ok) throw new Error(`HTTP ${r.status} em ${url}`);
-  const final=new URL(r.url);
-  if(!final.hostname.endsWith(".yupoo.com")&&final.hostname!=="yupoo.com") throw new Error("Redirecionamento para domínio externo inesperado.");
-  return r.text();
+  let lastError;
+  for (let attempt=1; attempt<=4; attempt++) {
+    try {
+      const r=await fetch(url,{headers:{"user-agent":UA,"accept":"text/html,application/xhtml+xml,*/*;q=0.8","cache-control":"no-cache"},signal:AbortSignal.timeout(35000)});
+      if([401,403,429].includes(r.status)) throw new Error(`Yupoo limitou o acesso (HTTP ${r.status}); coleta interrompida sem contornar a proteção.`);
+      if([500,502,503,504].includes(r.status) && attempt<4) {
+        await r.body?.cancel().catch(()=>{});
+        await delay(attempt*1200);
+        continue;
+      }
+      if(!r.ok) throw new Error(`HTTP ${r.status} em ${url}`);
+      const final=new URL(r.url);
+      if(!final.hostname.endsWith(".yupoo.com")&&final.hostname!=="yupoo.com") throw new Error("Redirecionamento para domínio externo inesperado.");
+      return await r.text();
+    } catch(e) {
+      lastError=e;
+      const message=String(e?.message||e);
+      const transient=/fetch failed|terminated|ECONNRESET|ETIMEDOUT|UND_ERR|socket|network|aborted/i.test(message) || e?.name==="TimeoutError";
+      if(!transient || attempt===4) break;
+      await delay(attempt*1500);
+    }
+  }
+  throw new Error(`Falha ao acessar Yupoo após tentativas: ${lastError?.message||"erro de rede"} — ${url}`);
 }
 function isListing(p){return /\/(categories|category|albums|album-list|photos)\/?$/i.test(p)||/\/categories\//i.test(p);}
 function cleanName(value,fallback="SEM NOME"){
@@ -246,8 +263,16 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
   const products = [];
   let checked = 0;
   for (const item of albumUrls.values()) {
-    const html = await getPage(item.url);
-    const $ = load(html);
+    let albumHtml;
+    try {
+      albumHtml = await getPage(item.url);
+    } catch (error) {
+      checked++;
+      await onProgress({ phase: "albums", pages: listingPages, productsFound: albumUrls.size, productsChecked: checked, imagesFound: products.reduce((count, product) => count + product.images.length, 0), warning: `Álbum ${item.id}: ${error.message}` });
+      await delay(150);
+      continue;
+    }
+    const $ = load(albumHtml);
     const title = $("h1").first().text().trim()
       || $("meta[property='og:title']").attr("content")
       || $("title").first().text().trim()
@@ -320,7 +345,7 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
     await onProgress({
       phase: "albums",
       pages: listingPages,
-      productsFound: products.length,
+      productsFound: albumUrls.size,
       productsChecked: checked,
       imagesFound: products.reduce((count, product) => count + product.images.length, 0)
     });
