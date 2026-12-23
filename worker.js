@@ -228,12 +228,12 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
       const link = abs(url, anchor.attr("href"));
       if (!link || !anchor.find("img").length) return;
       const parsed = new URL(link);
-      if (parsed.hostname !== host || !/^\\/albums\\/\\d+\\/?$/i.test(parsed.pathname)) return;
-      const id = parsed.pathname.match(/^\\/albums\\/(\\d+)/i)?.[1];
+      if (parsed.hostname !== host || !/^\/albums\/\d+\/?$/i.test(parsed.pathname)) return;
+      const id = parsed.pathname.match(/^\/albums\/(\d+)/i)?.[1];
       if (!id || albumUrls.has(id) || albumUrls.size >= maxProducts) return;
       const cardImage = anchor.find("img").first();
       const imageHint = [cardImage.attr("data-origin-src"), cardImage.attr("data-original"), cardImage.attr("data-src"), cardImage.attr("src")].filter(Boolean).join(" ");
-      if (!/photo\\.yupoo\\.com|\\.(jpe?g|png|webp|gif|avif)(?:[?#]|$)/i.test(imageHint)) return;
+      if (!/photo\.yupoo\.com|\.(jpe?g|png|webp|gif|avif)(?:[?#]|$)/i.test(imageHint)) return;
       parsed.search = "";
       parsed.searchParams.set("uid", "1");
       const titleHint = anchor.text().trim() || cardImage.attr("alt") || cardImage.attr("title") || "Produto " + id;
@@ -263,7 +263,7 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
       const parsed = abs(item.url, rawHref);
       if (!parsed) return;
       const imagePage = new URL(parsed);
-      if (imagePage.hostname !== host || !/^\\/\\d+\\/?$/i.test(imagePage.pathname)) return;
+      if (imagePage.hostname !== host || !/^\/\d+\/?$/i.test(imagePage.pathname)) return;
       const img = anchor.find("img").first();
       if (!img.length) return;
       const candidates = [
