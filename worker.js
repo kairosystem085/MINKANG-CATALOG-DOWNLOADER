@@ -44,7 +44,7 @@ async function getPage(url) {
 }
 function isListing(p){return /\/(categories|category|albums|album-list|photos)\/?$/i.test(p)||/\/categories\//i.test(p);}
 function cleanName(value,fallback="SEM NOME"){
-  const s=String(value||"").normalize("NFKC").replace(/[<>:"/\\|?*\\x00-\\x1F]/g," ").replace(/\\s+/g," ").trim().replace(/[. ]+$/,"");
+  const s=String(value||"").normalize("NFKC").replace(/[<>:"/\\|?*\x00-\x1F]/g," ").replace(/\s+/g," ").trim().replace(/[. ]+$/,"");
   return (s||fallback).slice(0,90);
 }
 function searchPageLinks($,base,host){
@@ -61,11 +61,11 @@ function searchPageLinks($,base,host){
 function albumId(url){
   try {
     const p=new URL(url).pathname;
-    const m=p.match(/\/(?:albums?|album)\/(\d+)(?:\/|$)/i);
+    const m=p.match(/\/(?:albums?|album)\/(\d+)(?:\.html)?(?:\/|$)/i);
     return m?.[1]||null;
   } catch { return null; }
 }
-function isAlbum(p){return /\/(?:albums?|album)\/\d+(?:\/|$)/i.test(p);}
+function isAlbum(p){return /\/(?:albums?|album)\/\d+(?:\.html)?(?:\/|$)/i.test(p);}
 function internalLinks($,base,host){
   const out=new Set();
   $("a[href]").each((_,el)=>{
