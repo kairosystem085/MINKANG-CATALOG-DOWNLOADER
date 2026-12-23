@@ -221,16 +221,24 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
     // Only collect album links from this exact search result page. Each album
     // is title-validated after opening it, so navigation/sidebar links cannot
     // silently become products in the requested keyword search.
-    for (const link of internalLinks($, url, host)) {
+    $("a[href]").each((_, el) => {
+      const anchor = $(el);
+      const link = abs(url, anchor.attr("href"));
+      if (!link) return;
       const id = albumId(link);
-      if (id && !albumUrls.has(id)) {
-        const title = $("a[href]").filter((_, el) => {
-          const href = abs(url, $(el).attr("href"));
-          return href && albumId(href) === id;
-        }).first().text().trim();
-        albumUrls.set(id, { id, url: link, title: cleanName(title, "Produto " + id) });
-      }
-    }
+      if (!id || albumUrls.has(id)) return;
+      // Accept only a visible search-result card whose own label matches q.
+      // Do not treat arbitrary album URLs from menus, sidebars or related links
+      // as search results.
+      const label = [
+        anchor.text(),
+        anchor.attr("title"),
+        anchor.find("img").attr("alt"),
+        anchor.find("img").attr("title")
+      ].filter(Boolean).join(" ").normalize("NFKC").toLocaleLowerCase();
+      if (!label.includes(term)) return;
+      albumUrls.set(id, { id, url: link, title: cleanName(anchor.text().trim() || anchor.attr("title") || anchor.find("img").attr("alt"), "Produto " + id) });
+    });
     await onProgress({ phase: "search", pages: listingPages, productsFound: albumUrls.size, productsChecked: 0, imagesFound: 0 });
     await delay(150);
   }
@@ -239,7 +247,7 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
   for (const item of albumUrls.values()) {
     const html = await getPage(item.url);
     const $ = load(html);
-    const title = $("meta[property='og:title']").attr("content") || $("h1").first().text().trim() || $("title").first().text().trim() || item.title;
+    const title = $("h1").first().text().trim() || $("meta[property='og:title']").attr("content") || $("title").first().text().trim() || item.title;
     const normalizedTitle = title.normalize("NFKC").toLocaleLowerCase();
     checked++;
     // The search URL's q= is the source of truth. Discard unrelated album
