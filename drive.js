@@ -96,4 +96,12 @@ export async function getMappings() { return readJson(path.join(DATA, "drive-map
 export async function saveMappings(items) { return writeJson(path.join(DATA, "drive-mappings.json"), items); }
 export async function getRootFolderId() { return findOrCreateFolder("MINKANG - CATÁLOGO"); }
 
+
+export async function listDriveFolders(parentId = "root") {
+ const safeParent=String(parentId||"root").replace(/\\/g,"\\\\").replace(/'/g,"\\'");
+ const q=["mimeType='application/vnd.google-apps.folder'","trashed=false","'"+safeParent+"' in parents"].join(" and ");
+ const params=new URLSearchParams({q,fields:"nextPageToken,files(id,name,mimeType,parents)",pageSize:"100",orderBy:"name"});
+ const data=await (await driveFetch(API+"/files?"+params.toString())).json();
+ return data.files||[];
+}
 export async function getPickerToken() { return accessToken(); }

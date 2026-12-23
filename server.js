@@ -4,7 +4,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { runJob, pauseJob, resumeJob } from "./worker.js";
-import { googleConfigured, googleAuthUrl, saveGoogleTokens, googleConnected, getPickerToken, getMappings, saveMappings } from "./drive.js";
+import { googleConfigured, googleAuthUrl, saveGoogleTokens, googleConnected, getPickerToken, listDriveFolders, getMappings, saveMappings } from "./drive.js";
 import { syncMapping, runDueMonthlySyncs } from "./sync-engine.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -25,6 +25,7 @@ const oauthStates = new Set();
 app.get("/api/health", (_req,res) => res.json({ ok:true, app:"MINKANG Catalog Sync" }));
 app.get("/api/jobs", async (_req,res) => res.json(await readJobs()));
 app.get("/api/google/status", async (_req,res) => res.json({ configured:googleConfigured(), connected:await googleConnected(), pickerConfigured:Boolean(process.env.GOOGLE_API_KEY && process.env.GOOGLE_APP_ID), redirectUri:process.env.APP_BASE_URL ? process.env.APP_BASE_URL.replace(/\/$/,"") + "/api/google/callback" : null }));
+app.get("/api/google/folders",async(req,res)=>{try{if(!(await googleConnected()))return res.status(401).json({error:"Conecte o Google Drive primeiro."});res.json({folders:await listDriveFolders(String(req.query.parentId||"root"))});}catch(e){res.status(500).json({error:e.message});}});
 app.get("/api/google/picker-config", (_req,res) => res.json({ apiKey:process.env.GOOGLE_API_KEY || null, appId:process.env.GOOGLE_APP_ID || null }));
 app.get("/api/google/picker-token", async (_req,res) => { try { if(!(await googleConnected())) return res.status(401).json({error:"Conecte o Google Drive primeiro."}); res.json({accessToken:await getPickerToken()}); } catch(e) { res.status(500).json({error:e.message}); } });
 app.get("/api/google/connect", async (_req,res) => {
