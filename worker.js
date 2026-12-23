@@ -204,7 +204,6 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
     throw new Error("Use o link de pesquisa do Yupoo com /search/album e o termo q=...");
   }
   const host = start.hostname;
-  const term = start.searchParams.get("q").normalize("NFKC").toLocaleLowerCase().trim();
   const queue = [start.href], albumUrls = new Map(), seen = new Set();
   let listingPages = 0;
   const maxPages = Math.max(1, Math.min(100, Number(process.env.MAX_PAGES || 100)));
@@ -215,54 +214,49 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
     listingPages++;
     const html = await getPage(url);
     const $ = load(html);
-    for (const p of searchPageLinks($, url, host)) {
-      if (!seen.has(p) && !queue.includes(p)) queue.push(p);
+    for (const pageUrl of searchPageLinks($, url, host)) {
+      if (!seen.has(pageUrl) && !queue.includes(pageUrl)) queue.push(pageUrl);
     }
-    // Only collect album links from this exact search result page. Each album
-    // is title-validated after opening it, so navigation/sidebar links cannot
-    // silently become products in the requested keyword search.
+    // The search result itself is the source of truth: only direct /albums/ID
+    // links present on its pages are products. Never crawl the account tree,
+    // related albums, category links, or other internal URLs.
     $("a[href]").each((_, el) => {
       const anchor = $(el);
       const link = abs(url, anchor.attr("href"));
       if (!link) return;
-      const id = albumId(link);
+      const parsed = new URL(link);
+      if (parsed.hostname !== host || !/^\/albums\/\d+\/?$/i.test(parsed.pathname)) return;
+      const id = parsed.pathname.match(/^\/albums\/(\d+)/i)?.[1];
       if (!id || albumUrls.has(id)) return;
-      // Accept only a visible search-result card whose own label matches q.
-      // Do not treat arbitrary album URLs from menus, sidebars or related links
-      // as search results.
-      const label = [
-        anchor.text(),
-        anchor.attr("title"),
-        anchor.find("img").attr("alt"),
-        anchor.find("img").attr("title")
-      ].filter(Boolean).join(" ").normalize("NFKC").toLocaleLowerCase();
-      if (!label.includes(term)) return;
-      albumUrls.set(id, { id, url: link, title: cleanName(anchor.text().trim() || anchor.attr("title") || anchor.find("img").attr("alt"), "Produto " + id) });
+      parsed.search = "";
+      parsed.searchParams.set("uid", "1");
+      const titleHint = anchor.text().trim() || anchor.attr("title") || anchor.find("img").attr("alt") || "Produto " + id;
+      albumUrls.set(id, { id, url: parsed.href, title: cleanName(titleHint, "Produto " + id) });
     });
     await onProgress({ phase: "search", pages: listingPages, productsFound: albumUrls.size, productsChecked: 0, imagesFound: 0 });
     await delay(150);
   }
+  if (!albumUrls.size) throw new Error("Nenhum link /albums/ID foi encontrado nas páginas da pesquisa do Yupoo.");
   const products = [];
-  let checked = 0, rejected = 0;
+  let checked = 0;
   for (const item of albumUrls.values()) {
     const html = await getPage(item.url);
     const $ = load(html);
-    const title = $("h1").first().text().trim() || $("meta[property='og:title']").attr("content") || $("title").first().text().trim() || item.title;
-    const normalizedTitle = title.normalize("NFKC").toLocaleLowerCase();
-    checked++;
-    // The search URL's q= is the source of truth. Discard unrelated album
-    // links surfaced by Yupoo's global navigation, menus or recommendations.
-    if (!normalizedTitle.includes(term)) {
-      rejected++;
-      await onProgress({ phase: "albums", pages: listingPages, productsFound: albumUrls.size - rejected, productsChecked: checked, imagesFound: products.reduce((n, p) => n + p.images.length, 0), rejected });
-      await delay(150);
-      continue;
-    }
+    const title = $("h1").first().text().trim()
+      || $("meta[property='og:title']").attr("content")
+      || $("title").first().text().trim()
+      || item.title;
     const images = extractImages($, item.url);
+    checked++;
     products.push({ ...item, title: cleanName(title, item.title), images });
-    await onProgress({ phase: "albums", pages: listingPages, productsFound: products.length, productsChecked: checked, imagesFound: products.reduce((n, p) => n + p.images.length, 0), rejected });
+    await onProgress({
+      phase: "albums",
+      pages: listingPages,
+      productsFound: products.length,
+      productsChecked: checked,
+      imagesFound: products.reduce((count, product) => count + product.images.length, 0)
+    });
     await delay(150);
   }
-  if (!products.length) throw new Error("A busca do Yupoo não retornou álbuns cujo título contenha: " + term);
   return products;
 }
