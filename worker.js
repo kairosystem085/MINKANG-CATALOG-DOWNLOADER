@@ -319,7 +319,7 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
     // and stores each individual photo-page ID in data-id. These IDs are
     // not necessarily exposed as anchor hrefs, so collect them first.
     const addPhotoPageId = (rawId) => {
-      const photoId = String(rawId || "").trim().match(/^\\d{6,12}$/)?.[0];
+      const photoId = String(rawId || "").trim().match(/^\d{6,12}$/)?.[0];
       if (!photoId || photoPages.has(photoId)) return;
       const photoUrl = new URL(`/${photoId}`, `https://${host}`);
       photoUrl.searchParams.set("uid", "1");
