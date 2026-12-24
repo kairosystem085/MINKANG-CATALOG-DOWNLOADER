@@ -56,7 +56,11 @@ app.post("/api/syncs", async (req,res) => {
   if(!folderName||folderName.length>80)return res.status(400).json({error:"Informe um nome de pasta válido (até 80 caracteres)."});
   if(!driveFolderId||!driveFolderName)return res.status(400).json({error:"Selecione a pasta de destino no Google Drive."});
   let parsed;try{parsed=new URL(yupooUrl)}catch{return res.status(400).json({error:"Informe o link de pesquisa do Yupoo."})}
-  if(parsed.hostname!=="minkang.x.yupoo.com"||!/^\/albums\/\d+\/?$/i.test(parsed.pathname))return res.status(400).json({error:"Use o link direto de um produto do Yupoo, no formato /albums/132111659?uid=1."});
+  const directAlbum = /^\/albums\/\d+\/?$/i.test(parsed.pathname);
+  const searchPage = parsed.pathname === "/search/album" && Boolean(parsed.searchParams.get("q")?.trim());
+  if(parsed.hostname!=="minkang.x.yupoo.com"||(!directAlbum&&!searchPage))return res.status(400).json({error:"Use um link de álbum (/albums/ID) ou uma pesquisa do Yupoo (/search/album?...&q=termo)."});
+  if(searchPage && !parsed.searchParams.get("q")?.trim())return res.status(400).json({error:"A pesquisa precisa conter um termo no parâmetro q."});
+  parsed.hash = "";
   const mappings=await getMappings();
   if(mappings.some(x=>x.yupooUrl===parsed.href))return res.status(409).json({error:"Este álbum já está cadastrado."});
   const item={id:crypto.randomUUID(),folderName,yupooUrl,driveFolderId,driveFolderName,status:"idle",createdAt:new Date().toISOString(),nextSyncAt:new Date(new Date().setMonth(new Date().getMonth()+1)).toISOString(),history:[]};
