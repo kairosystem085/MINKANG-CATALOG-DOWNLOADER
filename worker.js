@@ -158,9 +158,9 @@ export async function runJob({id,DATA,getJobs,saveJobs,controller}){
     // A keyword search is already the exact scope requested by the user:
     // follow only its own pagination and album cards. Never recurse into the
     // store's category tree or related albums found inside product pages.
-    if(isSearchPage){
-      for(const pageUrl of searchPageLinks($,item.url,host)) if(!seen.has(pageUrl)&&!queue.some(q=>q.url===pageUrl)) queue.push({url:pageUrl,depth:item.depth+1});
-    }
+    // Search pagination is intentionally manual: process only the exact
+    // search page supplied by the user. They can register page 2, 3, etc.
+    // as separate syncs to avoid automatic pagination failures.
     if(!searchMode || isSearchPage){
       for(const link of links){
         if(seen.has(link))continue;
@@ -224,24 +224,16 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
   }
   const host = start.hostname;
   const directId = directAlbum ? start.pathname.match(/^\/albums\/(\d+)/i)?.[1] : null;
-  const queue = directAlbum ? [] : [start.href];
   const albumUrls = new Map(directAlbum ? [[directId, { id: directId, url: start.href, title: "Produto " + directId }]] : []);
-  const seen = new Set();
   let listingPages = 0;
-  // Search is intentionally bounded: follow only pagination for this exact
-  // query, with a hard ceiling to prevent accidental account-wide crawling.
-  const maxPages = Math.max(1, Math.min(20, Number(process.env.SEARCH_MAX_PAGES || 20)));
   const maxProducts = Math.max(1, Math.min(300, Number(process.env.SEARCH_MAX_PRODUCTS || 200)));
-  while (queue.length && listingPages < maxPages && albumUrls.size < maxProducts) {
-    const url = queue.shift();
-    if (seen.has(url)) continue;
-    seen.add(url);
+  if (!directAlbum && albumUrls.size < maxProducts) {
+    // Process exactly the URL entered by the user. Never follow pagination
+    // links automatically; each search-result page is registered separately.
+    const url = start.href;
     listingPages++;
     const html = await getPage(url);
     const $ = load(html);
-    for (const pageUrl of searchPageLinks($, url, host)) {
-      if (!seen.has(pageUrl) && !queue.includes(pageUrl)) queue.push(pageUrl);
-    }
     // A product is a visible search card: a direct /albums/ID anchor that
     // contains its own product image. Bare links elsewhere in the page
     // (menus, hidden widgets, recommendations) are deliberately ignored.
@@ -262,7 +254,6 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
       albumUrls.set(id, { id, url: parsed.href, title: cleanName(titleHint, "Produto " + id) });
     });
     await onProgress({ phase: "search", pages: listingPages, productsFound: albumUrls.size, productsChecked: 0, imagesFound: 0 });
-    await delay(150);
   }
   if (!albumUrls.size) throw new Error("Nenhum card de produto com imagem e link direto /albums/ID foi encontrado na busca.");
   const products = [];
