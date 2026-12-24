@@ -297,7 +297,7 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
     };
     const imageIdentity = (url) => {
       const parsed = new URL(url);
-      parsed.pathname = parsed.pathname.replace(/\\/(?:small|medium|large|big|thumb|thumbnail|tiny|square)\\.(jpe?g|png|webp|gif|avif|bmp)$/i, "/PHOTO.$1");
+      parsed.pathname = parsed.pathname.replace(/\/(?:small|medium|large|big|thumb|thumbnail|tiny|square)\.(jpe?g|png|webp|gif|avif|bmp)$/i, "/PHOTO.$1");
       parsed.search = "";
       parsed.hash = "";
       return parsed.href;
@@ -319,8 +319,8 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
       const parsedUrl = abs(item.url, $(el).attr("href"));
       if (!parsedUrl) return;
       const photoUrl = new URL(parsedUrl);
-      if (photoUrl.hostname !== host || !/^\\/\\d+\\/?$/i.test(photoUrl.pathname)) return;
-      const photoId = photoUrl.pathname.match(/^\\/(\\d+)/)?.[1];
+      if (photoUrl.hostname !== host || !/^\/\d+\/?$/i.test(photoUrl.pathname)) return;
+      const photoId = photoUrl.pathname.match(/^\/(\d+)/)?.[1];
       if (!photoId || photoPages.has(photoId)) return;
       photoUrl.search = "";
       photoUrl.searchParams.set("uid", "1");
