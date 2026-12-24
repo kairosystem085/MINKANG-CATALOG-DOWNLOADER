@@ -315,6 +315,20 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
       }
     };
     const photoPages = new Map();
+    // Yupoo renders gallery items as .showalbum__children.image__main
+    // and stores each individual photo-page ID in data-id. These IDs are
+    // not necessarily exposed as anchor hrefs, so collect them first.
+    const addPhotoPageId = (rawId) => {
+      const photoId = String(rawId || "").trim().match(/^\d{6,12}$/)?.[0];
+      if (!photoId || photoPages.has(photoId)) return;
+      const photoUrl = new URL(`/${photoId}`, `https://${host}`);
+      photoUrl.searchParams.set("uid", "1");
+      photoPages.set(photoId, photoUrl.href);
+    };
+    $(".showalbum__children[data-id], .image__main[data-id], [data-type='photo'][data-id]").each((_, el) => {
+      addPhotoPageId($(el).attr("data-id"));
+    });
+    // Keep href discovery as a compatibility fallback for other Yupoo layouts.
     $("a[href]").each((_, el) => {
       const parsedUrl = abs(item.url, $(el).attr("href"));
       if (!parsedUrl) return;
