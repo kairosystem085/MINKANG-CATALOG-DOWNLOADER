@@ -282,23 +282,22 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
       || $("meta[property='og:title']").attr("content")
       || $("title").first().text().trim()
       || item.title;
-    // Collect the complete gallery in DOM order, not just the first numeric
-    // image-page anchor. Yupoo often exposes the cover as a numeric link while
-    // the remaining photos are lazy-loaded in sibling gallery nodes.
+    // Yupoo product albums link each real photo to its own numeric page
+    // (for example /47615421?uid=1). The album DOM often repeats the cover
+    // image in several lazy-load attributes, so it is NOT the photo list.
+    // Visit each distinct numeric photo page and take exactly one main image.
     const images = [];
     const imagePositions = new Map();
     const imageVariantRank = (url) => {
       const name = new URL(url).pathname.split("/").pop().toLowerCase();
-      if (/^(small|thumb|thumbnail|tiny|square)\./.test(name)) return 1;
-      if (/^medium\./.test(name)) return 2;
-      if (/^(large|big)\./.test(name)) return 3;
-      return 4; // original / unlabelled file is preferred
+      if (/^(small|thumb|thumbnail|tiny|square)\\./.test(name)) return 1;
+      if (/^medium\\./.test(name)) return 2;
+      if (/^(large|big)\\./.test(name)) return 3;
+      return 4;
     };
     const imageIdentity = (url) => {
       const parsed = new URL(url);
-      // Yupoo serves the same photo as small.jpeg, medium.jpeg, big.jpeg,
-      // etc. They are variants of one photo, not separate gallery entries.
-      parsed.pathname = parsed.pathname.replace(/\/(?:small|medium|large|big|thumb|thumbnail|tiny|square)\.(jpe?g|png|webp|gif|avif|bmp)$/i, "/PHOTO.$1");
+      parsed.pathname = parsed.pathname.replace(/\\/(?:small|medium|large|big|thumb|thumbnail|tiny|square)\\.(jpe?g|png|webp|gif|avif|bmp)$/i, "/PHOTO.$1");
       parsed.search = "";
       parsed.hash = "";
       return parsed.href;
@@ -312,43 +311,87 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
         imagePositions.set(key, images.length);
         images.push(image);
       } else if (imageVariantRank(image) > imageVariantRank(images[existingIndex])) {
-        // Keep the first gallery position but upgrade its URL to the best
-        // available resolution when another attribute exposes a larger copy.
         images[existingIndex] = image;
       }
     };
-    const gallery = $(".showalbum__children, .showalbum__gallery, .album__children, .album__photos, .photo-list, .showalbum").first();
-    if (gallery.length) {
-      gallery.find("[data-origin-src], img").each((_, el) => {
-        const img = $(el);
-        for (const attr of ["data-origin-src", "data-original", "data-src", "data-lazyload", "data-ks-lazyload", "data-ks-lazy-load", "src"]) {
-          const raw = img.attr(attr);
-          if (raw) addGalleryImage(raw);
+    const photoPages = new Map();
+    $("a[href]").each((_, el) => {
+      const parsedUrl = abs(item.url, $(el).attr("href"));
+      if (!parsedUrl) return;
+      const photoUrl = new URL(parsedUrl);
+      if (photoUrl.hostname !== host || !/^\\/\\d+\\/?$/i.test(photoUrl.pathname)) return;
+      const photoId = photoUrl.pathname.match(/^\\/(\\d+)/)?.[1];
+      if (!photoId || photoPages.has(photoId)) return;
+      photoUrl.search = "";
+      photoUrl.searchParams.set("uid", "1");
+      photoPages.set(photoId, photoUrl.href);
+    });
+
+    if (photoPages.size) {
+      let photoIndex = 0;
+      for (const [photoId, photoUrl] of photoPages) {
+        photoIndex++;
+        try {
+          const photoHtml = await getPage(photoUrl);
+          const photo$ = load(photoHtml);
+          // A photo page represents one photo. Prefer its explicit social
+          // preview, then its main Yupoo original/lazy image attributes.
+          const candidates = [
+            photo$("meta[property='og:image']").attr("content"),
+            photo$("meta[name='twitter:image']").attr("content"),
+            photo$("[data-origin-src]").first().attr("data-origin-src"),
+            photo$("img[data-original]").first().attr("data-original"),
+            photo$("img[data-src]").first().attr("data-src"),
+            photo$("img[data-lazyload]").first().attr("data-lazyload"),
+            photo$("img[data-ks-lazyload]").first().attr("data-ks-lazyload"),
+            photo$("img[data-ks-lazy-load]").first().attr("data-ks-lazy-load")
+          ].filter(Boolean);
+          let selected = null;
+          for (const raw of candidates) {
+            const candidate = abs(photoUrl, raw);
+            if (!candidate || !imageUrl(candidate)) continue;
+            if (!selected || imageVariantRank(candidate) > imageVariantRank(selected)) selected = candidate;
+          }
+          if (!selected) {
+            const fallback = extractImages(photo$, photoUrl);
+            selected = fallback[0] || null;
+          }
+          if (selected) addGalleryImage(selected);
+          else await onProgress({
+            phase: "albums", pages: listingPages, productsFound: albumUrls.size,
+            productsChecked: checked, imagesFound: images.length,
+            warning: `Página de foto ${photoId} não apresentou uma imagem principal.`
+          });
+        } catch (error) {
+          await onProgress({
+            phase: "albums", pages: listingPages, productsFound: albumUrls.size,
+            productsChecked: checked, imagesFound: images.length,
+            warning: `Foto ${photoId}: ${error.message}`
+          });
         }
-      });
-    }
-    // Use one source at a time. Yupoo repeats the same gallery in its DOM,
-    // numeric image-page links and page-level lazy-load metadata. Merging all
-    // three sources can turn 9 real photos into 18 URL variants.
-    if (!images.length) {
-      $("a[href]").each((_, el) => {
-        const anchor = $(el);
-        const parsed = abs(item.url, anchor.attr("href"));
-        if (!parsed) return;
-        const imagePage = new URL(parsed);
-        if (imagePage.hostname !== host || !/^\/\d+\/?$/i.test(imagePage.pathname)) return;
-        const img = anchor.find("img").first();
-        if (!img.length) return;
-        for (const attr of ["data-origin-src", "data-original", "data-src", "data-lazyload", "data-ks-lazyload", "data-ks-lazy-load", "src"]) {
-          const raw = img.attr(attr);
-          if (raw) addGalleryImage(raw);
-        }
-      });
-    }
-    // Page-level image fields are a final fallback only, never merged with
-    // a gallery or numeric image-page list already collected.
-    if (!images.length) {
-      for (const image of extractImages($, item.url)) addGalleryImage(image);
+        await onProgress({
+          phase: "photo-pages", pages: listingPages, productsFound: albumUrls.size,
+          productsChecked: checked, imagesFound: images.length,
+          photoPagesChecked: photoIndex, photoPagesTotal: photoPages.size
+        });
+        await delay(120);
+      }
+    } else {
+      // Compatibility fallback for album layouts that expose no numeric
+      // photo-page links: use the gallery's own full-size image attributes.
+      const gallery = $(".showalbum__children, .showalbum__gallery, .album__children, .album__photos, .photo-list, .showalbum").first();
+      if (gallery.length) {
+        gallery.find("[data-origin-src], img").each((_, el) => {
+          const img = $(el);
+          for (const attr of ["data-origin-src", "data-original", "data-src", "data-lazyload", "data-ks-lazyload", "data-ks-lazy-load", "src"]) {
+            const raw = img.attr(attr);
+            if (raw) addGalleryImage(raw);
+          }
+        });
+      }
+      if (!images.length) {
+        for (const image of extractImages($, item.url)) addGalleryImage(image);
+      }
     }
     checked++;
     products.push({ ...item, title: cleanName(title, item.title), images });
