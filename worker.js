@@ -340,7 +340,19 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
           // the album cover (often the first photo), even when the page's
           // actual photo is different. Prefer the page's own lazy/original
           // image element; use social metadata only as a last resort.
+          // The individual Yupoo photo page exposes its exact full-size
+          // file through #viewer__origin_img. This is more reliable than
+          // og:image, which can repeat the album cover on every photo page.
+          const viewerImage = photo$(".viewer__imgwrap img").first();
           const candidates = [
+            photo$("#viewer__origin_img").attr("href"),
+            viewerImage.attr("data-origin-src"),
+            viewerImage.attr("data-original"),
+            viewerImage.attr("data-src"),
+            viewerImage.attr("data-lazyload"),
+            viewerImage.attr("data-ks-lazyload"),
+            viewerImage.attr("data-ks-lazy-load"),
+            viewerImage.attr("src"),
             photo$("[data-origin-src]").first().attr("data-origin-src"),
             photo$("img[data-original]").first().attr("data-original"),
             photo$("img[data-src]").first().attr("data-src"),
