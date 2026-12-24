@@ -327,24 +327,29 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
         }
       });
     }
-    // Also include numeric image-page anchors (e.g. /47615413?uid=1) for
-    // layouts where the gallery wrapper is absent or incomplete.
-    $("a[href]").each((_, el) => {
-      const anchor = $(el);
-      const parsed = abs(item.url, anchor.attr("href"));
-      if (!parsed) return;
-      const imagePage = new URL(parsed);
-      if (imagePage.hostname !== host || !/^\/\d+\/?$/i.test(imagePage.pathname)) return;
-      const img = anchor.find("img").first();
-      if (!img.length) return;
-      for (const attr of ["data-origin-src", "data-original", "data-src", "data-lazyload", "data-ks-lazyload", "data-ks-lazy-load", "src"]) {
-        const raw = img.attr(attr);
-        if (raw) addGalleryImage(raw);
-      }
-    });
-    // Last resort: use the album page's own full-size Yupoo CDN image fields.
-    // This runs even if one anchor was found, preventing a one-photo result.
-    for (const image of extractImages($, item.url)) addGalleryImage(image);
+    // Use one source at a time. Yupoo repeats the same gallery in its DOM,
+    // numeric image-page links and page-level lazy-load metadata. Merging all
+    // three sources can turn 9 real photos into 18 URL variants.
+    if (!images.length) {
+      $("a[href]").each((_, el) => {
+        const anchor = $(el);
+        const parsed = abs(item.url, anchor.attr("href"));
+        if (!parsed) return;
+        const imagePage = new URL(parsed);
+        if (imagePage.hostname !== host || !/^\/\d+\/?$/i.test(imagePage.pathname)) return;
+        const img = anchor.find("img").first();
+        if (!img.length) return;
+        for (const attr of ["data-origin-src", "data-original", "data-src", "data-lazyload", "data-ks-lazyload", "data-ks-lazy-load", "src"]) {
+          const raw = img.attr(attr);
+          if (raw) addGalleryImage(raw);
+        }
+      });
+    }
+    // Page-level image fields are a final fallback only, never merged with
+    // a gallery or numeric image-page list already collected.
+    if (!images.length) {
+      for (const image of extractImages($, item.url)) addGalleryImage(image);
+    }
     checked++;
     products.push({ ...item, title: cleanName(title, item.title), images });
     await onProgress({
