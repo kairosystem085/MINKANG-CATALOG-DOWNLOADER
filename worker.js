@@ -217,11 +217,16 @@ export async function runJob({id,DATA,getJobs,saveJobs,controller}){
 // unrelated categories or the whole Yupoo account.
 export async function collectSearchProducts(searchUrl, onProgress = async () => {}) {
   const start = new URL(searchUrl);
-  if (start.hostname !== "minkang.x.yupoo.com" || start.pathname !== "/search/album" || !start.searchParams.get("q")) {
-    throw new Error("Use o link de pesquisa do Yupoo com /search/album e o termo q=...");
+  const directAlbum = /^\/albums\/\d+\/?$/i.test(start.pathname);
+  const searchMode = start.pathname === "/search/album" && Boolean(start.searchParams.get("q"));
+  if (start.hostname !== "minkang.x.yupoo.com" || (!directAlbum && !searchMode)) {
+    throw new Error("Cole um link direto de produto /albums/ID do Yupoo.");
   }
   const host = start.hostname;
-  const queue = [start.href], albumUrls = new Map(), seen = new Set();
+  const directId = directAlbum ? start.pathname.match(/^\/albums\/(\d+)/i)?.[1] : null;
+  const queue = directAlbum ? [] : [start.href];
+  const albumUrls = new Map(directAlbum ? [[directId, { id: directId, url: start.href, title: "Produto " + directId }]] : []);
+  const seen = new Set();
   let listingPages = 0;
   // Search is intentionally bounded: follow only pagination for this exact
   // query, with a hard ceiling to prevent accidental account-wide crawling.
