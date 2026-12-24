@@ -336,21 +336,27 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
           const photo$ = load(photoHtml);
           // A photo page represents one photo. Prefer its explicit social
           // preview, then its main Yupoo original/lazy image attributes.
+          // On Yupoo's individual photo pages, og:image can still point to
+          // the album cover (often the first photo), even when the page's
+          // actual photo is different. Prefer the page's own lazy/original
+          // image element; use social metadata only as a last resort.
           const candidates = [
-            photo$("meta[property='og:image']").attr("content"),
-            photo$("meta[name='twitter:image']").attr("content"),
             photo$("[data-origin-src]").first().attr("data-origin-src"),
             photo$("img[data-original]").first().attr("data-original"),
             photo$("img[data-src]").first().attr("data-src"),
             photo$("img[data-lazyload]").first().attr("data-lazyload"),
             photo$("img[data-ks-lazyload]").first().attr("data-ks-lazyload"),
-            photo$("img[data-ks-lazy-load]").first().attr("data-ks-lazy-load")
+            photo$("img[data-ks-lazy-load]").first().attr("data-ks-lazy-load"),
+            photo$("meta[property='og:image']").attr("content"),
+            photo$("meta[name='twitter:image']").attr("content")
           ].filter(Boolean);
           let selected = null;
           for (const raw of candidates) {
             const candidate = abs(photoUrl, raw);
-            if (!candidate || !imageUrl(candidate)) continue;
-            if (!selected || imageVariantRank(candidate) > imageVariantRank(selected)) selected = candidate;
+            if (candidate && imageUrl(candidate)) {
+              selected = candidate;
+              break;
+            }
           }
           if (!selected) {
             const fallback = extractImages(photo$, photoUrl);
