@@ -63,11 +63,15 @@ export async function syncMapping(mappingId, reason = "manual") {
     const state = await getSyncState();
     const mappingState = state[mappingId] || { products: {} };
     let found = 0, newProducts = 0, newImages = 0, skippedImages = 0, failedImages = 0;
-    const imageWarnings = [];
+    const imageWarnings = [], collectionWarnings = [];
     const products = await collectSearchProducts(mapping.yupooUrl, async progress => {
       const all = await getMappings();
       const item = all.find(x => x.id === mappingId);
       if (item) {
+        if (progress.warning) {
+          collectionWarnings.push(String(progress.warning));
+          console.warn("Yupoo item skipped:", progress.warning);
+        }
         const total = Math.max(1, Number(progress.productsFound || 0));
         const checked = Number(progress.productsChecked || 0);
         item.progress = { ...progress, percent: progress.phase === "search" ? 5 : Math.min(48, 10 + Math.round((checked / total) * 38)), imagesUploaded: 0 };
@@ -169,8 +173,8 @@ export async function syncMapping(mappingId, reason = "manual") {
     final.lastSyncAt = new Date().toISOString();
     final.nextSyncAt = monthLater(final.lastSyncAt);
     final.lastError = null;
-    final.lastWarnings = imageWarnings.slice(0, 30);
-    final.lastResult = { reason, productsFound: found, newProducts, newImages, skippedImages, failedImages, imageWarnings: imageWarnings.slice(0, 30) };
+    final.lastWarnings = [...collectionWarnings, ...imageWarnings].slice(0, 30);
+    final.lastResult = { reason, productsFound: found, newProducts, newImages, skippedImages, failedImages, failedItems: collectionWarnings.length, imageWarnings: [...collectionWarnings, ...imageWarnings].slice(0, 30) };
     final.progress = null;
     final.history = [{ at: final.lastSyncAt, ...final.lastResult }, ...(final.history || [])].slice(0, 24);
     await saveMappings(mappings);
