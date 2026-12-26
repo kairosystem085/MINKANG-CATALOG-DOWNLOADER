@@ -62,7 +62,8 @@ export async function syncMapping(mappingId, reason = "manual") {
 
     const state = await getSyncState();
     const mappingState = state[mappingId] || { products: {} };
-    let found = 0, newProducts = 0, newImages = 0, skippedImages = 0;
+    let found = 0, newProducts = 0, newImages = 0, skippedImages = 0, failedImages = 0;
+    const imageWarnings = [];
     const products = await collectSearchProducts(mapping.yupooUrl, async progress => {
       const all = await getMappings();
       const item = all.find(x => x.id === mappingId);
@@ -115,47 +116,47 @@ export async function syncMapping(mappingId, reason = "manual") {
           }
           continue;
         }
-        const response = await fetchYupooImage(imageUrl, product.url);
-        if (!response.ok) throw new Error("Não foi possível baixar uma imagem do álbum " + product.id + " (HTTP " + response.status + ").");
-        const mime = response.headers.get("content-type") || "image/jpeg";
-        if (!mime.startsWith("image/")) throw new Error("O Yupoo retornou um arquivo que não é imagem para o álbum " + product.id + ".");
-        const bytes = Buffer.from(await response.arrayBuffer());
-        if (bytes.length < 100) throw new Error("Imagem vazia recebida do álbum " + product.id + ".");
-        const ext = (new URL(imageUrl).pathname.match(/\.(jpe?g|png|webp|gif|avif|bmp)$/i) || [])[0] || ".jpg";
-        // Compare actual bytes: Yupoo can expose one photograph through
-        // different CDN URLs and resolution variants.
-        const contentDigest = hash(bytes);
-        if (known.has(contentDigest)) {
-          saved.imageHashes.push(urlDigest, contentDigest);
-          known.add(urlDigest);
-          skippedImages++;
-          uploadedImages++;
+        try {
+          const response = await fetchYupooImage(imageUrl, product.url);
+          if (!response.ok) throw new Error("HTTP " + response.status + " ao baixar imagem.");
+          const mime = response.headers.get("content-type") || "image/jpeg";
+          if (!mime.startsWith("image/")) throw new Error("O Yupoo retornou conteúdo que não é imagem (" + mime + ").");
+          const bytes = Buffer.from(await response.arrayBuffer());
+          if (bytes.length < 100) throw new Error("Imagem vazia ou incompleta.");
+          const ext = (new URL(imageUrl).pathname.match(/\.(jpe?g|png|webp|gif|avif|bmp)$/i) || [])[0] || ".jpg";
+          // Compare actual bytes: Yupoo can expose one photograph through
+          // different CDN URLs and resolution variants.
+          const contentDigest = hash(bytes);
+          if (known.has(contentDigest)) {
+            saved.imageHashes.push(urlDigest, contentDigest);
+            known.add(urlDigest);
+            skippedImages++;
+            uploadedImages++;
+          } else {
+            const productNumber = String(saved.sequence).padStart(3, "0");
+            const imageNumber = String(index + 1).padStart(3, "0");
+            const safeTitle = String(product.title).replace(/[<>:"/\\|?*\x00-\x1F]/g, " ").replace(/\s+/g, " ").trim().slice(0, 70) || "Produto";
+            const filename = productNumber + " - " + safeTitle + " - " + imageNumber + " - " + contentDigest.slice(0, 8) + ext;
+            await uploadImage(clubFolderId, filename, bytes, mime);
+            saved.imageHashes.push(urlDigest, contentDigest);
+            known.add(urlDigest);
+            known.add(contentDigest);
+            newImages++;
+            uploadedImages++;
+          }
           state[mappingId] = mappingState;
           await saveSyncState(state);
-          const all = await getMappings();
-          const activeItem = all.find(x => x.id === mappingId);
-          if (activeItem) {
-            activeItem.progress = { phase:"upload", pages:products.length, productsFound:products.length, productsChecked:processedProducts, imagesFound:totalImages, imagesUploaded:uploadedImages, percent:totalImages ? Math.min(99,50+Math.round((uploadedImages/totalImages)*49)) : 99 };
-            await saveMappings(all);
-          }
-          continue;
+        } catch (imageError) {
+          failedImages++;
+          const detail = "Produto " + (product.title || product.id) + " (álbum " + product.id + "), foto " + (index + 1) + ": " + imageError.message;
+          imageWarnings.push(detail);
+          console.warn("Image skipped:", detail);
+          // A single unavailable photo must never stop the remaining album.
         }
-        const productNumber = String(saved.sequence).padStart(3, "0");
-        const imageNumber = String(index + 1).padStart(3, "0");
-        const safeTitle = String(product.title).replace(/[<>:"/\\|?*\x00-\x1F]/g, " ").replace(/\s+/g, " ").trim().slice(0, 70) || "Produto";
-        const filename = productNumber + " - " + safeTitle + " - " + imageNumber + " - " + contentDigest.slice(0, 8) + ext;
-        await uploadImage(clubFolderId, filename, bytes, mime);
-        saved.imageHashes.push(urlDigest, contentDigest);
-        known.add(urlDigest);
-        known.add(contentDigest);
-        newImages++;
-        uploadedImages++;
-        state[mappingId] = mappingState;
-        await saveSyncState(state);
         const all = await getMappings();
         const activeItem = all.find(x => x.id === mappingId);
         if (activeItem) {
-          activeItem.progress = { phase:"upload", pages:products.length, productsFound:products.length, productsChecked:processedProducts, imagesFound:totalImages, imagesUploaded:uploadedImages, percent:totalImages ? Math.min(99,50+Math.round((uploadedImages/totalImages)*49)) : 99 };
+          activeItem.progress = { phase:"upload", pages:products.length, productsFound:products.length, productsChecked:processedProducts, imagesFound:totalImages, imagesUploaded:uploadedImages, failedImages, warning:imageWarnings.at(-1) || null, percent:totalImages ? Math.min(99,50+Math.round((uploadedImages/totalImages)*49)) : 99 };
           await saveMappings(all);
         }
       }
@@ -168,7 +169,8 @@ export async function syncMapping(mappingId, reason = "manual") {
     final.lastSyncAt = new Date().toISOString();
     final.nextSyncAt = monthLater(final.lastSyncAt);
     final.lastError = null;
-    final.lastResult = { reason, productsFound: found, newProducts, newImages, skippedImages };
+    final.lastWarnings = imageWarnings.slice(0, 30);
+    final.lastResult = { reason, productsFound: found, newProducts, newImages, skippedImages, failedImages, imageWarnings: imageWarnings.slice(0, 30) };
     final.progress = null;
     final.history = [{ at: final.lastSyncAt, ...final.lastResult }, ...(final.history || [])].slice(0, 24);
     await saveMappings(mappings);
