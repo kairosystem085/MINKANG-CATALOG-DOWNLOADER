@@ -57,12 +57,22 @@ function extractImages($, base) {
   }
   return found;
 }
-async function getPage(url) {
+let yupooPageQueue = Promise.resolve();
+let lastYupooPageRequestAt = 0;
+let yupooCooldownUntil = 0;
+const YUPOO_PAGE_INTERVAL_MS = Math.max(1000, Number(process.env.YUPOO_PAGE_INTERVAL_MS || 1400));
+
+async function getPageNow(url) {
   let lastError;
   for (let attempt=1; attempt<=4; attempt++) {
     try {
       const r=await fetch(url,{headers:{"user-agent":UA,"accept":"text/html,application/xhtml+xml,*/*;q=0.8","cache-control":"no-cache"},signal:AbortSignal.timeout(35000)});
-      if([401,403,429].includes(r.status)) throw new Error(`Yupoo limitou o acesso (HTTP ${r.status}); coleta interrompida sem contornar a proteção.`);
+      if ([401,403,429].includes(r.status)) {
+        const limited = new Error(`Yupoo limitou o acesso (HTTP ${r.status}); coleta pausada para respeitar o limite do site.`);
+        limited.status = r.status;
+        if (r.status === 429) yupooCooldownUntil = Date.now() + 5 * 60 * 1000;
+        throw limited;
+      }
       if([500,502,503,504].includes(r.status) && attempt<4) {
         await r.body?.cancel().catch(()=>{});
         await delay(attempt*1200);
@@ -80,7 +90,27 @@ async function getPage(url) {
       await delay(attempt*1500);
     }
   }
-  throw new Error(`Falha ao acessar Yupoo após tentativas: ${lastError?.message||"erro de rede"} — ${url}`);
+  const failure = new Error(`Falha ao acessar Yupoo após tentativas: ${lastError?.message||"erro de rede"} — ${url}`);
+  failure.status = lastError?.status;
+  throw failure;
+}
+
+async function getPage(url) {
+  const request = async () => {
+    const wait = Math.max(0, YUPOO_PAGE_INTERVAL_MS - (Date.now() - lastYupooPageRequestAt));
+    if (wait) await delay(wait);
+    if (Date.now() < yupooCooldownUntil) {
+      const remaining = Math.ceil((yupooCooldownUntil - Date.now()) / 1000);
+      const blocked = new Error(`Yupoo aplicou limite de acesso (HTTP 429). Coleta pausada por segurança; aguarde cerca de ${remaining} segundos antes de tentar novamente.`);
+      blocked.status = 429;
+      throw blocked;
+    }
+    lastYupooPageRequestAt = Date.now();
+    return getPageNow(url);
+  };
+  const task = yupooPageQueue.then(request, request);
+  yupooPageQueue = task.catch(() => {});
+  return task;
 }
 function isListing(p){return /\/(categories|category|albums|album-list|photos)\/?$/i.test(p)||/\/categories\//i.test(p);}
 function cleanName(value,fallback="SEM NOME"){
@@ -141,7 +171,7 @@ export async function runJob({id,DATA,getJobs,saveJobs,controller}){
     // prevents the first result page's album queue from starving page 2+.
     const item=queue.length?queue.shift():albumQueue.shift();if(seen.has(item.url))continue;seen.add(item.url);pages++;
     await update(j=>{j.currentPage=item.url;j.pagesVisited=pages;j.progress=Math.min(29,Math.round(pages/maxPages*29));});
-    let html;try{html=await getPage(item.url);}catch(e){await update(j=>j.errors.push(e.message));if(/HTTP 401|HTTP 403|HTTP 429|limitou|Redirecionamento/i.test(e.message))break;continue;}
+    let html;try{html=await getPage(item.url);}catch(e){await update(j=>j.errors.push(e.message));if(e.status===429)throw e;if(/HTTP 401|HTTP 403|limitou|Redirecionamento/i.test(e.message))break;continue;}
     const $=load(html),p=new URL(item.url).pathname,imgs=extractImages($,item.url),id=albumId(item.url);
     const looksAlbum=Boolean(id)||isAlbum(p);
     if(looksAlbum){
@@ -263,6 +293,7 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
     try {
       albumHtml = await getPage(item.url);
     } catch (error) {
+      if (error.status === 429) throw error;
       checked++;
       await onProgress({ phase: "albums", pages: listingPages, productsFound: albumUrls.size, productsChecked: checked, imagesFound: products.reduce((count, product) => count + product.images.length, 0), warning: `Álbum ${item.id}: ${error.message}` });
       await delay(150);
@@ -386,6 +417,7 @@ export async function collectSearchProducts(searchUrl, onProgress = async () => 
             warning: `Página de foto ${photoId} não apresentou uma imagem principal.`
           });
         } catch (error) {
+          if (error.status === 429) throw error;
           await onProgress({
             phase: "albums", pages: listingPages, productsFound: albumUrls.size,
             productsChecked: checked, imagesFound: images.length,
