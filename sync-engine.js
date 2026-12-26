@@ -3,6 +3,8 @@ import { collectSearchProducts } from "./worker.js";
 import { getMappings, saveMappings, getSyncState, saveSyncState, findOrCreateFolder, uploadImage } from "./drive.js";
 
 const running = new Set();
+const queued = new Set();
+let syncQueue = Promise.resolve();
 const hash = value => crypto.createHash("sha256").update(value).digest("hex");
 const monthLater = date => { const d = new Date(date); d.setMonth(d.getMonth() + 1); return d.toISOString(); };
 
@@ -40,7 +42,7 @@ async function fetchYupooImage(url, productUrl) {
   throw new Error("Falha de conexão ao baixar imagem do álbum após 5 tentativas: " + (lastError?.cause?.message || lastError?.message || lastError));
 }
 
-export async function syncMapping(mappingId, reason = "manual") {
+async function performSyncMapping(mappingId, reason = "manual") {
   if (running.has(mappingId)) throw new Error("Esta pasta já está sendo sincronizada.");
   running.add(mappingId);
   try {
@@ -189,11 +191,37 @@ export async function syncMapping(mappingId, reason = "manual") {
   }
 }
 
+
+export async function syncMapping(mappingId, reason = "manual") {
+  if (running.has(mappingId) || queued.has(mappingId)) {
+    throw new Error("Esta pasta já está sincronizando ou aguardando na fila.");
+  }
+  queued.add(mappingId);
+  try {
+    const mappings = await getMappings();
+    const mapping = mappings.find(x => x.id === mappingId);
+    if (!mapping) throw new Error("Sincronização não encontrada.");
+    mapping.status = "queued";
+    mapping.progress = { phase: "queued", percent: 0, queuePosition: queued.size };
+    mapping.lastError = null;
+    await saveMappings(mappings);
+  } catch (error) {
+    queued.delete(mappingId);
+    throw error;
+  }
+  const task = syncQueue.then(async () => {
+    queued.delete(mappingId);
+    return performSyncMapping(mappingId, reason);
+  });
+  syncQueue = task.catch(() => {});
+  return task;
+}
+
 export async function runDueMonthlySyncs() {
   const mappings = await getMappings();
   const now = Date.now();
   for (const item of mappings) {
-    if (item.status !== "syncing" && (!item.nextSyncAt || new Date(item.nextSyncAt).getTime() <= now)) {
+    if (item.status !== "syncing" && item.status !== "queued" && (!item.nextSyncAt || new Date(item.nextSyncAt).getTime() <= now)) {
       try { await syncMapping(item.id, "monthly"); }
       catch (error) { console.error("Monthly sync failed for", item.folderName, error.message); }
     }
