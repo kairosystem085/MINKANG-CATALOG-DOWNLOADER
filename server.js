@@ -71,7 +71,7 @@ app.post("/api/syncs/:id/run", async (req,res) => {
   const mappings=await getMappings();
   const mapping=mappings.find(x=>x.id===req.params.id);
   if(!mapping)return res.status(404).json({error:"Sincronização não encontrada."});
-  if(mapping.status==="syncing")return res.status(409).json({error:"Esta pasta já está sendo sincronizada."});
+  if(mapping.status==="syncing"||mapping.status==="queued")return res.status(409).json({error:"Esta pasta já está sincronizando ou aguardando na fila."});
   // Execute independently from the HTTP request to avoid Railway request timeouts.
   syncMapping(req.params.id,"manual")
     .then(result=>console.log("Sync completed:",mapping.folderName,result))
@@ -114,7 +114,7 @@ app.listen(PORT,"0.0.0.0",async()=>{
   const mappings=await getMappings();
   let recovered=false;
   for(const item of mappings){
-    if(item.status==="syncing"){
+    if(item.status==="syncing"||item.status==="queued"){
       item.status="idle";
       item.progress=null;
       item.lastError="A sincronização anterior foi interrompida por uma reinicialização. Você pode iniciá-la novamente.";
